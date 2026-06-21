@@ -1,8 +1,6 @@
 # touchtoy
 
-Gesture language interpreter from [`pre-spec.txt`](pre-spec.txt). Input via evdev
-directly from `/dev/input/eventN`, or mouse fallback. Gestures are CLOS objects
-fed into a rule matcher.
+Gesture language interpreter. Input via evdev directly from `/dev/input/eventN`, or mouse fallback. Gestures are CLOS objects fed into a rule matcher.
 
 ## Run
 
@@ -53,16 +51,3 @@ Pattern items: `:keyword` (exact match), `(var keyword)` (typed bind), `var` (bi
 
 Rules tried longest-pattern-first. Buffer held while prefix of some rule exists.
 
-## Architecture
-
-```
-src/stroke.lisp     — geometry, classifier, gesture classes, protocol
-src/language.lisp   — rule registry, pattern matcher, buffer
-src/input.lisp      — finger tracking, modifier detection, emit
-src/evdev.lisp      — raw evdev / CFFI
-src/water.lisp      — ripple simulation
-src/ui.lisp         — drawing helpers, gesture->string
-apps/monitor.lisp   — mouse debug app
-apps/canvas.lisp    — mouse swap demo
-apps/touchpad.lisp  — touchpad-driven versions
-```
