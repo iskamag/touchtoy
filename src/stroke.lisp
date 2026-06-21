@@ -16,99 +16,140 @@
   (end   0 :type real))
 
 ;;; ============================================================
+;;; Gesture type hierarchy
+;;; ============================================================
+
+(defclass gesture ()
+  ((stroke :initarg :stroke :reader gesture-stroke :initform nil)))
+
+(defclass dot (gesture) ())
+
+(defclass line (gesture)
+  ((direction :initarg :direction :reader line-direction)))
+
+(defclass corner (gesture)
+  ((direction :initarg :direction :reader corner-direction)))
+
+(defclass circle (gesture)
+  ((orientation :initarg :orientation :reader circle-orientation)))
+
+(defclass scratch (gesture)
+  ((inner :initarg :inner :reader scratch-inner)))
+
+(defclass half-scratch (gesture)
+  ((inner :initarg :inner :reader half-scratch-inner)))
+
+(defclass expand (gesture)
+  ((count :initarg :count :reader expand-count)
+   (centroid :initarg :centroid :reader expand-centroid)))
+
+(defclass shrink (gesture)
+  ((count :initarg :count :reader shrink-count)
+   (centroid :initarg :centroid :reader shrink-centroid)))
+
+;;; ============================================================
+;;; Gesture protocol — generic functions
+;;; ============================================================
+
+(defgeneric gesture-kind (g))
+(defmethod gesture-kind ((g dot)) :dot)
+(defmethod gesture-kind ((g line)) :line)
+(defmethod gesture-kind ((g corner)) :corner)
+(defmethod gesture-kind ((g circle)) :circle)
+(defmethod gesture-kind ((g scratch)) :scratch)
+(defmethod gesture-kind ((g half-scratch)) :half-scratch)
+(defmethod gesture-kind ((g expand)) :expand)
+(defmethod gesture-kind ((g shrink)) :shrink)
+
+(defgeneric gesture-direction (g))
+(defmethod gesture-direction ((g line)) (line-direction g))
+(defmethod gesture-direction ((g corner)) (corner-direction g))
+(defmethod gesture-direction ((g circle)) (circle-orientation g))
+(defmethod gesture-direction ((g gesture)) nil)
+
+(defgeneric gesture-from (g))
+(defmethod gesture-from ((g gesture))
+  (let ((s (gesture-stroke g)))
+    (when s
+      (let ((p (first (stroke-points s))))
+        (list (point-x p) (point-y p))))))
+
+(defgeneric gesture-to (g))
+(defmethod gesture-to ((g gesture))
+  (let ((s (gesture-stroke g)))
+    (when s
+      (let ((p (car (last (stroke-points s)))))
+        (list (point-x p) (point-y p))))))
+
+(defgeneric gesture-bbox (g))
+(defmethod gesture-bbox ((g gesture))
+  (let ((s (gesture-stroke g)))
+    (when s
+      (multiple-value-bind (xmin ymin xmax ymax) (bbox (stroke-points s))
+        (list xmin ymin xmax ymax)))))
+
+(defun gesture-inner (g)
+  (cond ((typep g 'scratch) (scratch-inner g))
+        ((typep g 'half-scratch) (half-scratch-inner g))
+        (t nil)))
+
+;;; ============================================================
 ;;; Tuning knobs
 ;;; ============================================================
 
-(defparameter *resample-n*         64
-  "Number of equispaced points to resample each stroke to.")
-
-(defparameter *dot-max-diag*       40.0d0
-  "Max bounding-box diagonal (px) for a dot.")
-
-(defparameter *dot-max-length*     90.0d0
-  "Max path length (px) for a dot.")
-
-(defparameter *line-max-turning*   (* 0.20d0 pi)
-  "Max total turning (rad) for a stroke to be considered straight.")
-
-(defparameter *circle-min-turning* (* 1.2d0 pi)
-  "Min total turning for a circle (3/4 of a full loop, 270°).")
-
-(defparameter *corner-lo-turning*  (* 0.3d0 pi)
-  "Min total turning for a quarter-circle arc.")
-
-(defparameter *corner-hi-turning*  (* 1.0d0 pi)
-  "Max total turning for a quarter-circle arc.")
-
-(defparameter *scratch-return-ratio* 0.35d0
-  "Max (end-to-start distance / max-distance-from-start) for a scratch.")
-
-(defparameter *scratch-similarity* 0.30d0
-  "Max mean deviation / max-distance for the return path to be considered a retrace.")
-
-(defparameter *scratch-min-travel* 70.0d0
-  "Min max-distance-from-start for a scratch to be meaningful.")
-
-(defparameter *scratch-split-min*  10
-  "Min index of the furthest-point to consider it a valid split.")
-
-(defparameter *scratch-split-max-margin* 8
-  "Min distance (in points) from furthest-index to end.")
-
-(defparameter *smooth-alpha* 0.5d0
-  "Smoothing strength (0=none, 1=full).")
+(defparameter *resample-n*         64)
+(defparameter *dot-max-diag*       40.0d0)
+(defparameter *dot-max-length*     90.0d0)
+(defparameter *line-max-turning*   (* 0.20d0 pi))
+(defparameter *circle-min-turning* (* 1.2d0 pi))
+(defparameter *corner-lo-turning*  (* 0.3d0 pi))
+(defparameter *corner-hi-turning*  (* 1.0d0 pi))
+(defparameter *backtrack-angle*    (* 0.55d0 pi))
+(defparameter *backtrack-window*   6)
+(defparameter *scratch-end-ratio*  0.30d0)
+(defparameter *half-scratch-end-ratio* 0.70d0)
+(defparameter *scratch-similarity* 0.30d0)
+(defparameter *scratch-min-travel* 50.0d0)
+(defparameter *segment-min-length* 5)
+(defparameter *smooth-alpha* 0.5d0)
 
 ;;; ============================================================
 ;;; Geometry
 ;;; ============================================================
 
 (defun distance (a b)
-  "Euclidean distance between two points."
   (sqrt (+ (expt (- (point-x a) (point-x b)) 2)
            (expt (- (point-y a) (point-y b)) 2))))
 
 (defun path-length (points)
-  "Sum of distances between consecutive points."
   (loop for (a b) on points while b sum (distance a b)))
 
 (defun bbox (points)
-  "Return (values xmin ymin xmax ymax) for a list of points."
   (values (reduce #'min points :key #'point-x)
           (reduce #'min points :key #'point-y)
           (reduce #'max points :key #'point-x)
           (reduce #'max points :key #'point-y)))
 
 (defun bbox-diagonal (points)
-  "Length of the bounding-box diagonal."
   (multiple-value-bind (xmin ymin xmax ymax) (bbox points)
     (sqrt (+ (expt (- xmax xmin) 2)
              (expt (- ymax ymin) 2)))))
 
 (defun vector-angle (a b)
-  "Angle (rad) of the vector from A to B."
   (atan (- (point-y b) (point-y a))
         (- (point-x b) (point-x a))))
 
 (defun signed-total-turning (points)
-  "Sum of signed angular deltas between consecutive segments.
-   Each delta is wrapped to (-pi, pi] via atan(sin, cos).
-   A straight line => 0.  A full CCW circle => +2pi."
   (loop for rest on points while (cddr rest)
         sum (let ((delta (- (vector-angle (second rest) (third rest))
                             (vector-angle (first rest)  (second rest)))))
               (atan (sin delta) (cos delta)))))
 
-;;; ============================================================
-;;; Cardinal / diagonal direction
-;;; ============================================================
-
 (defun displacement-direction (p1 pn)
-  "One of :e :se :s :sw :w :nw :n :ne.
-   Cardinals (N/S/E/W) tag lines; diagonals tag corners."
   (let ((a (mod (+ (vector-angle p1 pn) (/ pi 8.0d0)) (* 2.0d0 pi))))
     (case (floor a (/ pi 4.0d0))
-      (0 :e)  (1 :se) (2 :s)  (3 :sw)
-      (4 :w)  (5 :nw) (6 :n)  (7 :ne)
+      (0 :e) (1 :se) (2 :s) (3 :sw)
+      (4 :w) (5 :nw) (6 :n) (7 :ne)
       (otherwise :e))))
 
 ;;; ============================================================
@@ -116,7 +157,6 @@
 ;;; ============================================================
 
 (defun resample (stroke n)
-  "Return a new stroke whose points are equispaced along the original path."
   (flet ((interp (a b tv)
            (make-point
             :x (+ (point-x a) (* tv (- (point-x b) (point-x a))))
@@ -142,19 +182,15 @@
                            (progn (incf acc d) (setf a b) (pop rest)))))
             (let ((final (nreverse out)))
               (make-stroke
-               :points (if (>= (length final) n)
-                           (subseq final 0 n)
-                           final)
+               :points (if (>= (length final) n) (subseq final 0 n) final)
                :finger (stroke-finger stroke)
                :start  (stroke-start stroke)
                :end    (stroke-end stroke))))))))
 
 (defun resample-path (points n)
-  "Resample a raw list of points to N equispaced points. Returns a list."
   (stroke-points (resample (make-stroke :points points) n)))
 
 (defun smooth-points (points &optional (alpha *smooth-alpha*))
-  "3-point moving-average smooth."
   (if (< (length points) 3)
       points
       (let ((side (/ (- 1.0d0 alpha) 2.0d0)))
@@ -173,146 +209,14 @@
                (last points))))))
 
 ;;; ============================================================
-;;; Scratch helpers
-;;; ============================================================
-
-(defun find-furthest-index (points)
-  "Return the index of the point farthest from the first point."
-  (let ((p0 (first points))
-        (best-idx 0)
-        (best-dist 0.0d0))
-    (loop for i from 0 below (length points)
-          for p in points
-          for d = (distance p0 p)
-          when (> d best-dist)
-            do (setf best-dist d best-idx i))
-    (values best-idx best-dist)))
-
-(defun find-arc-mid-index (points)
-  "Return the index at which cumulative path length is closest to half the total."
-  (let* ((total (path-length points))
-         (half (/ total 2.0d0))
-         (acc 0.0d0)
-         (best-idx 0)
-         (best-diff total))
-    (loop for i from 0 below (1- (length points))
-          for a = (nth i points)
-          for b = (nth (1+ i) points)
-          for seg = (distance a b)
-          do (let ((here (abs (- (+ acc seg) half)))
-                   (there (abs (- acc half))))
-               (when (< here best-diff)
-                 (setf best-diff here best-idx (1+ i)))
-               (when (and (> here best-diff) (> there best-diff))
-                 ;; we've passed the minimum, stop searching
-                 (return)))
-             (incf acc seg))
-    (min best-idx (1- (length points)))))
-
-(defun paths-similar-p (path1 path2 threshold)
-  "Are the two paths approximately the same?  Resamples each to 20 points
-   and checks that the mean pairwise distance is below THRESHOLD."
-  (let* ((k 20)
-         (pts1 (resample-path path1 k))
-         (pts2 (resample-path path2 k))
-         (sum  0.0d0))
-    (loop for p1 in pts1 for p2 in pts2
-          do (incf sum (distance p1 p2)))
-    (< (/ sum k) threshold)))
-
-(defun detect-scratch (points)
-  "Detect an out-and-back scratch pattern.
-
-   Splits the stroke at its arc-length midpoint — for any out-and-back
-   gesture the halfway point by distance is exactly where the direction
-   reverses.  Then checks that the return half (reversed) matches the
-   outbound half.
-
-   Returns (values t outbound-points) on success, or NIL."
-  (let* ((n (length points))
-         (p0 (first points))
-         (pn (car (last points)))
-         (len (path-length points)))
-    ;; Too short to be meaningful
-    (when (< len (* 2 *scratch-min-travel*))
-      (return-from detect-scratch nil))
-    ;; End must be roughly back where we started
-    (unless (< (distance p0 pn) (* len *scratch-return-ratio*))
-      (return-from detect-scratch nil))
-    ;; Total signed turning must be approximately pi (one reversal),
-    ;; not 2pi (circle) or ~0 (line).  Excludes multi-circle continuations.
-    (let ((turn (abs (signed-total-turning points))))
-      (when (or (< turn (* 0.5d0 pi)) (> turn (* 1.7d0 pi)))
-        (return-from detect-scratch nil)))
-    ;; Split at arc-length midpoint (the natural reversal point)
-    (let ((mid (find-arc-mid-index points)))
-      (when (or (< mid *scratch-split-min*)
-                (< (- n mid) *scratch-split-max-margin*))
-        (return-from detect-scratch nil))
-      ;; Outbound and return halves
-      (let* ((out  (subseq points 0 (1+ mid)))
-             (back (reverse (subseq points mid n)))
-             ;; Max distance from start within the outbound path
-             ;; — not just the endpoint (which for a circle is back at start)
-             (max-d (loop for p in out maximize (distance p0 p))))
-        (when (< max-d *scratch-min-travel*)
-            (return-from detect-scratch nil))
-          (when (paths-similar-p out back (* max-d *scratch-similarity*))
-            (values t out))))))
-
-;;; ============================================================
-;;; Half-scratch helpers
-;;; ============================================================
-
-(defun detect-half-scratch (points)
-  "Detect a partial reversal (half-scratch).
-   Similar to scratch but the return doesn't go all the way back.
-   Returns (values t outbound-points) or NIL."
-  (let* ((n (length points))
-         (p0 (first points))
-         (pn (car (last points))))
-    (multiple-value-bind (furthest-idx max-dist) (find-furthest-index points)
-      (when (< max-dist *scratch-min-travel*)
-        (return-from detect-half-scratch nil))
-      (when (< furthest-idx *scratch-split-min*)
-        (return-from detect-half-scratch nil))
-      (when (< (- n furthest-idx) *scratch-split-max-margin*)
-        (return-from detect-half-scratch nil))
-      ;; For half-scratch: end is NOT near start (no full return),
-      ;; but the path does reverse direction substantially.
-      (when (< (/ (distance p0 pn) max-dist) *scratch-return-ratio*)
-        (return-from detect-half-scratch nil))  ;; this is a full scratch
-      ;; Check that there is a substantial direction reversal by
-      ;; comparing the direction from start to the furthest point
-      ;; against the direction from furthest point to the end.
-      (let* ((mid (nth furthest-idx points))
-             (out-angle (vector-angle p0 mid))
-             (back-angle (vector-angle mid pn))
-             (delta (abs (atan (sin (- back-angle out-angle))
-                               (cos (- back-angle out-angle))))))
-        (when (> delta (* 0.30d0 pi))  ;; at least ~54 degrees of reversal
-          (let* ((out (subseq points 0 (1+ furthest-idx)))
-                 (back (reverse (subseq points furthest-idx n))))
-            (when (paths-similar-p out back (* max-dist *scratch-similarity*))
-              (values t out))))))))
-
-;;; ============================================================
-;;; Classification predicates (operate on cleaned point list)
+;;; Segment classification predicates
 ;;; ============================================================
 
 (defun dot-p (points)
-  "Tiny stroke — a tap with negligible movement."
-  (and (< (bbox-diagonal points)  *dot-max-diag*)
-       (< (path-length points)    *dot-max-length*)))
-
-(defun circle-p (points)
-  "A circle-like arc: at least 3/4 of a full loop, with consistent curvature."
-  (and (> (abs (signed-total-turning points)) *circle-min-turning*)
-       (consistent-turning-sign-p points)))
+  (and (< (bbox-diagonal points) *dot-max-diag*)
+       (< (path-length points)   *dot-max-length*)))
 
 (defun consistent-turning-sign-p (points)
-  "Are the segment-to-segment angle deltas consistently positive or negative?
-   Returns T for consistent sign, NIL if the path meanders."
   (let ((pos 0) (neg 0))
     (loop for rest on points while (cddr rest)
           for delta = (let ((d (- (vector-angle (second rest) (third rest))
@@ -320,116 +224,169 @@
                         (atan (sin d) (cos d)))
           do (if (plusp delta) (incf pos) (unless (zerop delta) (incf neg))))
     (let ((total (+ pos neg)))
-      (if (zerop total)
-          t
-          (> (/ (max pos neg) total) 0.70d0)))))  ;; at least 70% consistent
+      (if (zerop total) t (> (/ (max pos neg) total) 0.70d0)))))
+
+(defun circle-p (points)
+  (and (> (abs (signed-total-turning points)) *circle-min-turning*)
+       (consistent-turning-sign-p points)))
 
 (defun corner-p (points)
-  "Quarter-circle arc (curved, turning ~0.3pi to ~1.0pi, diagonal direction)
-   OR a straight diagonal stroke."
-  (let* ((turn  (abs (signed-total-turning points)))
-         (dir   (displacement-direction (first points) (car (last points)))))
+  (let* ((turn (abs (signed-total-turning points)))
+         (dir  (displacement-direction (first points) (car (last points)))))
     (and (member dir '(:ne :se :sw :nw))
-         (or (and (>= turn *corner-lo-turning*)
-                  (<= turn *corner-hi-turning*))
+         (or (and (>= turn *corner-lo-turning*) (<= turn *corner-hi-turning*))
              (< turn *line-max-turning*)))))
 
-(defun line-p (points)
-  "Straight stroke in a cardinal direction."
-  (let ((turn (abs (signed-total-turning points)))
-        (dir  (displacement-direction (first points) (car (last points)))))
-    (and (member dir '(:n :s :e :w))
-         (< turn *line-max-turning*))))
+(defun classify-segment (stroke points)
+  "Classify a segment into ONE gesture object.  STROKE is the original raw stroke
+   (for metadata); POINTS are the resampled/smoothed segment points."
+  (cond
+    ((dot-p points)
+     (make-instance 'dot :stroke stroke))
+    ((circle-p points)
+     (make-instance 'circle :stroke stroke
+                    :orientation (if (plusp (signed-total-turning points)) :ccw :cw)))
+    ((corner-p points)
+     (make-instance 'corner :stroke stroke
+                    :direction (displacement-direction (first points) (car (last points)))))
+    (t
+     (make-instance 'line :stroke stroke
+                    :direction (displacement-direction (first points) (car (last points)))))))
 
 ;;; ============================================================
-;;; Token construction (spatially-aware)
+;;; Backtrack detection
 ;;; ============================================================
 
-(defun make-token-spatial (points)
-  "Return a plist (:from (x y) :to (x y) :bbox (xmin ymin xmax ymax))
-   for the given point list."
-  (let ((p0 (first points))
-        (pn (car (last points))))
-    (multiple-value-bind (xmin ymin xmax ymax) (bbox points)
-      (list :from (list (point-x p0) (point-y p0))
-            :to   (list (point-x pn) (point-y pn))
-            :bbox (list xmin ymin xmax ymax)))))
+(defun window-direction (points i &optional (w *backtrack-window*))
+  (let* ((n (length points))
+         (lo (max 0 (- i w)))
+         (hi (min (1- n) (+ i w))))
+    (if (<= hi lo) 0.0d0
+        (vector-angle (nth lo points) (nth hi points)))))
+
+(defun find-backtrack-indices (points)
+  (let* ((n (length points))
+         (deltas nil)
+         (splits nil))
+    (loop for i from (+ *backtrack-window* 2)
+               below (- n *backtrack-window* 2)
+          for before = (window-direction points (- i *backtrack-window*))
+          for after  = (window-direction points (+ i *backtrack-window*))
+          for delta  = (abs (atan (sin (- after before))
+                                  (cos (- after before))))
+          when (> delta *backtrack-angle*)
+            do (push i deltas))
+    (setf deltas (nreverse deltas))
+    (when deltas
+      (let ((cluster (list (first deltas))))
+        (loop for i in (rest deltas)
+              do (if (< (- i (first cluster)) (* 2 *backtrack-window*))
+                     (push i cluster)
+                     (progn (push (nth (floor (length cluster) 2) (nreverse cluster)) splits)
+                            (setf cluster (list i)))))
+        (push (nth (floor (length cluster) 2) (nreverse cluster)) splits))
+      (setf splits (nreverse splits)))
+    (remove-if (lambda (i) (or (< i *backtrack-window*)
+                               (> i (- n *backtrack-window*))))
+               splits)))
+
+(defun split-at-indices (points indices)
+  (let ((segs nil) (prev 0))
+    (dolist (i indices)
+      (let ((seg (subseq points prev (1+ i))))
+        (when (>= (length seg) *segment-min-length*)
+          (push seg segs)))
+      (setf prev i))
+    (let ((seg (subseq points prev)))
+      (when (>= (length seg) *segment-min-length*)
+        (push seg segs)))
+    (nreverse segs)))
 
 ;;; ============================================================
-;;; Segment classifier (one sub-stroke => one token)
+;;; Path similarity
 ;;; ============================================================
 
-(defun classify-segment (points)
-  "Classify a cusp-free sub-stroke into ONE spatially-aware gesture token.
-   Token format:
-     :dot            — keyword-only (metadata through session/history)
-     (:line    :n :from ... :to ... :bbox ...)
-     (:corner  :se :from ... :to ... :bbox ...)
-     (:circle  :ccw :from ... :to ... :bbox ...)
+(defun paths-similar-p (path1 path2 threshold)
+  (let* ((k 20)
+         (pts1 (resample-path path1 k))
+         (pts2 (resample-path path2 k))
+         (sum 0.0d0))
+    (loop for p1 in pts1 for p2 in pts2 do (incf sum (distance p1 p2)))
+    (< (/ sum k) threshold)))
 
-   The pattern matcher ignores metadata (it only checks the car and optional
-   cadr), so rules can bind the full token and extract position/direction."
-  (let ((spatial (make-token-spatial points)))
-    (cond
-      ((dot-p points)
-       (list* :dot spatial))
-      ((circle-p points)
-       (list* :circle
-              (if (plusp (signed-total-turning points)) :ccw :cw)
-              spatial))
-      ((corner-p points)
-       (list* :corner
-              (displacement-direction (first points) (car (last points)))
-              spatial))
-      (t
-       (list* :line
-              (displacement-direction (first points) (car (last points)))
-              spatial)))))
+;;; ============================================================
+;;; Reversal pairing
+;;; ============================================================
+
+(defun trim-to-length (points target-len)
+  (let ((acc 0.0d0) (out (list (first points))))
+    (loop for (a b) on points while b
+          for seg = (distance a b)
+          do (incf acc seg) (push b out)
+          while (< acc target-len))
+    (nreverse out)))
+
+(defun reversal-kind (seg-a seg-b)
+  (let* ((rev-b (reverse (copy-list seg-b)))
+         (p0-a (first seg-a))
+         (max-d (loop for p in seg-a maximize (distance p0-a p))))
+    (when (< max-d *scratch-min-travel*)
+      (return-from reversal-kind nil))
+    ;; For half-scratch, the return is shorter — trim outbound
+    ;; to match return's arc length before comparing.
+    (let* ((len-b (path-length seg-b))
+           (a-compare (trim-to-length seg-a len-b))
+           (threshold (* max-d *scratch-similarity*)))
+      (unless (paths-similar-p a-compare rev-b threshold)
+        (return-from reversal-kind nil))
+      (let ((end-dist (distance p0-a (car (last seg-b)))))
+        (cond ((< (/ end-dist max-d) *scratch-end-ratio*) :scratch)
+              ((> (/ end-dist max-d) *half-scratch-end-ratio*) :half-scratch)
+              (t nil))))))
 
 ;;; ============================================================
 ;;; Main classifier
 ;;; ============================================================
 
 (defun classify (stroke)
-  "Classify a single stroke into a LIST of gesture tokens.
-
-   The token list is designed to be fed directly into the gesture-language
-   buffer (feed-gesture).  Examples:
-
-     dot               =>  ((:dot :from (100 200) :to (100 200) ...))
-     line north        =>  ((:line :n :from ... :to ... :bbox ...))
-     corner south-east =>  ((:corner :se :from ... :to ... :bbox ...))
-     circle ccw        =>  ((:circle :ccw :from ... :to ... :bbox ...))
-     scratch of line e =>  ((:scratch (:line :e :from ...)))
-     half-scratch      =>  ((:half-scratch (:line :e :from ...)))
-
-   Scratch/half-scratch wrap their inner gesture as a single token
-   (:scratch inner-gesture) so the language engine sees one token per
-   physical stroke — not two."
+  "Classify a single stroke into a LIST of gesture objects."
   (let* ((resampled (resample stroke *resample-n*))
          (pts (smooth-points (stroke-points resampled))))
-    ;; 1. Dot
+    ;; Dot check on the full stroke
     (when (dot-p pts)
-      (return-from classify (list (classify-segment pts))))
-    ;; 2. Scratch (out-and-back)
-    (multiple-value-bind (is-scratch out-pts) (detect-scratch pts)
-      (when is-scratch
-        (return-from classify
-          (list (list* :scratch (classify-segment out-pts))))))
-    ;; 3. Half-scratch (partial reversal)
-    (multiple-value-bind (is-half out-pts) (detect-half-scratch pts)
-      (when is-half
-        (return-from classify
-          (list (list* :half-scratch (classify-segment out-pts))))))
-    ;; 4. Circle / Corner / Line
-    (list (classify-segment pts))))
+      (return-from classify
+        (list (classify-segment stroke pts))))
+    ;; Find backtrack points and split
+    (let ((indices (find-backtrack-indices pts)))
+      (if (null indices)
+          (list (classify-segment stroke pts))
+          (let* ((segments (split-at-indices pts indices))
+                 (result nil)
+                 (i 0))
+            (loop while (< i (length segments))
+                  for seg = (nth i segments)
+                  for next-seg = (nth (1+ i) segments)
+                  for rkind = (and next-seg (reversal-kind seg next-seg))
+                  if rkind
+                    do (push (if (eq rkind :scratch)
+                                 (make-instance 'scratch
+                                   :stroke stroke
+                                   :inner (classify-segment stroke seg))
+                                 (make-instance 'half-scratch
+                                   :stroke stroke
+                                   :inner (classify-segment stroke seg)))
+                             result)
+                       (incf i 2)
+                  else
+                    do (push (classify-segment stroke seg) result)
+                       (incf i))
+            (nreverse result))))))
 
 ;;; ============================================================
 ;;; Multitouch
 ;;; ============================================================
 
 (defun mean-pairwise-distance (points)
-  "Mean Euclidean distance among all pairs in POINTS."
   (let ((sum 0.0d0) (count 0))
     (loop for rest on points while (rest rest)
           do (dolist (b (rest rest))
@@ -438,69 +395,19 @@
     (if (zerop count) 0.0d0 (/ sum count))))
 
 (defun classify-multitouch (strokes)
-  "Given a list of overlapping STROKES, detect a multitouch gesture.
-   Returns a gesture-token list like ((:expand 2 :centroid ...)) or NIL.
-   NIL means 'treat as independent single-finger gestures'."
   (when (< (length strokes) 2)
     (return-from classify-multitouch nil))
   (let* ((starts (mapcar (lambda (s) (first (stroke-points s))) strokes))
          (ends   (mapcar (lambda (s) (car (last (stroke-points s)))) strokes))
          (s0 (mean-pairwise-distance starts))
          (s1 (mean-pairwise-distance ends))
-         ;; Centroid metadata: average of start positions
          (cx (/ (reduce #'+ starts :key #'point-x) (length starts)))
          (cy (/ (reduce #'+ starts :key #'point-y) (length starts))))
     (cond
-      ;; Fingers spreading apart (pinch-out / expand)
       ((and (> s0 1.0d-3) (> s1 (* 1.25d0 s0)))
-       (list (list* :expand (length strokes)
-                    :centroid (list cx cy))))
-      ;; Fingers coming together (pinch-in / shrink)
+       (list (make-instance 'expand :count (length strokes)
+                            :centroid (list cx cy))))
       ((and (> s1 1.0d-3) (< s1 (* 0.75d0 s0)))
-       (list (list* :shrink (length strokes)
-                    :centroid (list cx cy))))
-      (t nil))))  ;; fallback: let caller handle as individual strokes
-
-;;; ============================================================
-;;; Gesture protocol
-;;; ============================================================
-
-(defun gesture-type (gesture)
-  "Return the keyword tag of a gesture token.
-   :dot => :dot, (:line :n :from ...) => :line"
-  (if (consp gesture) (car gesture) gesture))
-
-(defun gesture-direction (gesture)
-  "Return the direction/orientation of a gesture token, or NIL.
-   (:line :n ...) => :n, (:circle :ccw ...) => :ccw"
-  (when (and (consp gesture) (cdr gesture))
-    (unless (eq (car gesture) :dot)
-      (let ((second (cadr gesture)))
-        (when (keywordp second)
-          second)))))
-
-(defun gesture-metadata (gesture &optional (skip-positional 1))
-  "Extract the metadata plist from a gesture token, skipping
-   SKIP-POSITIONAL positional arguments after the type tag.
-   E.g. for (:line :n :from (100 200) :to (100 50) :bbox ...):
-     (gesture-metadata token) => (:from (100 200) :to (100 50) :bbox ...)"
-  (when (consp gesture)
-    (nthcdr (1+ skip-positional) gesture)))
-
-(defun gesture-from (gesture)
-  "Return (x y) of the gesture's start position."
-  (getf (gesture-metadata gesture) :from))
-
-(defun gesture-to (gesture)
-  "Return (x y) of the gesture's end position."
-  (getf (gesture-metadata gesture) :to))
-
-(defun gesture-bbox (gesture)
-  "Return (xmin ymin xmax ymax) of the gesture's bounding box."
-  (getf (gesture-metadata gesture) :bbox))
-
-(defun gesture-inner (gesture)
-  "Return the inner gesture of a :scratch or :half-scratch token."
-  (when (and (consp gesture)
-             (member (car gesture) '(:scratch :half-scratch)))
-    (cadr gesture)))
+       (list (make-instance 'shrink :count (length strokes)
+                            :centroid (list cx cy))))
+      (t nil))))

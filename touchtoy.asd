@@ -1,5 +1,5 @@
 (asdf:defsystem #:touchtoy
-  :description "Toy gesture-language interpreter, after pre-spec.txt."
+  :description "Toy gesture-language interpreter"
   :author "iskam"
   :license "MIT"
   :depends-on (#:sdl2 #:cffi #:static-vectors)

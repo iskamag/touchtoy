@@ -6,15 +6,24 @@
    #:point #:make-point #:point-x #:point-y #:point-t
    #:stroke #:make-stroke #:stroke-points #:stroke-finger
    #:stroke-start #:stroke-end
+   ;; Gesture classes
+   #:gesture #:gesture-stroke
+   #:dot #:line #:line-direction
+   #:corner #:corner-direction
+   #:circle #:circle-orientation
+   #:scratch #:scratch-inner
+   #:half-scratch #:half-scratch-inner
+   #:expand #:expand-count #:expand-centroid
+   #:shrink #:shrink-count #:shrink-centroid
+   ;; Gesture protocol
+   #:gesture-kind #:gesture-direction
+   #:gesture-from #:gesture-to #:gesture-bbox
+   #:gesture-inner #:gesture-type
    ;; Geometry
    #:distance #:path-length #:bbox-diagonal
    #:resample #:signed-total-turning #:displacement-direction
    ;; Classifier
    #:classify #:classify-multitouch
-   ;; Gesture protocol
-   #:gesture-type #:gesture-direction
-   #:gesture-from #:gesture-to #:gesture-bbox #:gesture-metadata
-   #:gesture-inner
    ;; Language engine
    #:defrule #:clear-rules #:register-rule
    #:*buffer* #:*rules* #:reset-buffer #:set-context
