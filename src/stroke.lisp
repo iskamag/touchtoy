@@ -94,10 +94,10 @@
 (defparameter *corner-hi-turning*  (* 1.0d0 pi))
 (defparameter *scratch-similarity* 0.30d0)
 (defparameter *scratch-min-travel* 50.0d0)
-(defparameter *scratch-end-ratio*  0.15d0)   ;; < this = scratch (returned almost home)
+(defparameter *scratch-end-ratio*  0.30d0)   ;; < this = scratch (returned reasonably close to start)
 (defparameter *half-scratch-min-end-ratio* 0.15d0) ;; >= this AND reversal = half-scratch
-(defparameter *reversal-angle*     (* 0.55d0 pi))
-(defparameter *reversal-window*    6)
+(defparameter *reversal-angle*     (* 0.45d0 pi))
+(defparameter *reversal-window*    12)
 (defparameter *coalesce-angle*     (* 0.50d0 pi)) ;; merge adjacent if direction diff < this
 (defparameter *segment-min-pts*    5)
 (defparameter *smooth-alpha*       0.5d0)
@@ -170,9 +170,6 @@
                            :finger (stroke-finger stroke)
                            :start (stroke-start stroke) :end (stroke-end stroke))))))))
 
-(defun resample-path (points n)
-  (stroke-points (resample (make-stroke :points points) n)))
-
 (defun smooth-points (points &optional (alpha *smooth-alpha*))
   (if (< (length points) 3) points
       (let ((side (/ (- 1.0d0 alpha) 2.0d0)))
@@ -194,26 +191,21 @@
        (< (path-length points)   *dot-max-length*)))
 
 (defun consistent-turning-sign-p (points)
-  (let ((pos 0) (neg 0))
+  (let ((net 0.0d0) (gross 0.0d0))
     (loop for rest on points while (cddr rest)
           for delta = (let ((d (- (vector-angle (second rest) (third rest))
                                   (vector-angle (first rest) (second rest)))))
                         (atan (sin d) (cos d)))
-          do (if (plusp delta) (incf pos) (unless (zerop delta) (incf neg))))
-    (let ((total (+ pos neg)))
-      (if (zerop total) t
-          (> (/ (max pos neg) total) 0.70d0)))))
+          do (incf net delta) (incf gross (abs delta)))
+    (if (< gross 0.01d0) t (> (/ (abs net) gross) 0.30d0))))
 
 (defun circle-p (points)
   (and (> (abs (signed-total-turning points)) *circle-min-turning*)
        (consistent-turning-sign-p points)))
 
 (defun corner-p (points)
-  (let* ((turn (abs (signed-total-turning points)))
-         (dir  (displacement-direction (first points) (car (last points)))))
-    (and (member dir '(:ne :se :sw :nw))
-         (or (and (>= turn *corner-lo-turning*) (<= turn *corner-hi-turning*))
-             (< turn *line-max-turning*)))))
+  (let* ((dir (displacement-direction (first points) (car (last points)))))
+    (member dir '(:ne :se :sw :nw))))
 
 (defun classify-segment (points)
   (cond
@@ -226,66 +218,39 @@
                                       :direction (displacement-direction (first points) (car (last points)))))))
 
 ;;; ============================================================
-;;; Path similarity
-;;; ============================================================
-
-(defun paths-similar-p (path1 path2 threshold)
-  (let* ((k 20)
-         (pts1 (resample-path path1 k))
-         (pts2 (resample-path path2 k))
-         (sum 0.0d0))
-    (loop for p1 in pts1 for p2 in pts2 do (incf sum (distance p1 p2)))
-    (< (/ sum k) threshold)))
-
-;;; ============================================================
 ;;; Reversal detection via cumulative-turning extrema
 ;;; ============================================================
 
-(defun find-furthest-index (points)
-  (let ((p0 (first points)) (best-idx 0) (best 0.0d0))
-    (loop for i from 0 below (length points)
-          for p in points
-          for d = (distance p0 p)
-          when (> d best) do (setf best d best-idx i))
-    (values best-idx best)))
-
 (defun find-reversal-indices (points)
-  "Return indices where the path reverses direction significantly.
-   Uses cumulative turning: a reversal is a local extremum that
-   exceeds *reversal-angle* in magnitude from its neighboring extrema."
-  (let* ((n (length points))
-         (cumulative nil)
-         (acc 0.0d0)
-         (w *reversal-window*))
-    ;; Build cumulative turning
-    (loop for i from 0 below n
-          do (push acc cumulative)
-             (when (< i (- n 2))
-               (let ((delta (- (vector-angle (nth (1+ i) points) (nth (+ i 2) points))
-                               (vector-angle (nth i points) (nth (1+ i) points)))))
-                 (incf acc (atan (sin delta) (cos delta))))))
-    (setf cumulative (nreverse cumulative))
-    ;; Find local extrema in cumulative turning
-    ;; A reversal is where the cumulative turning changes significantly
-    ;; (either up or down) compared to a window behind or ahead.
-    (let ((extrema nil)
-          (threshold (* 0.15d0 pi)))
-      (loop for i from w below (- n w)
-            for val = (nth i cumulative)
-            for behind = (nth (- i w) cumulative)
-            for ahead  = (nth (+ i w) cumulative)
-            for diff-behind = (abs (- val behind))
-            for diff-ahead  = (abs (- ahead val))
-            when (or (> diff-behind threshold) (> diff-ahead threshold))
-              do (push i extrema))
-      ;; Filter: keep only extrema that are far from each other
-      (setf extrema (nreverse extrema))
-      (let ((filtered nil) (last -100))
-        (dolist (i extrema)
-          (when (> (- i last) (* 2 w))
-            (push i filtered)
-            (setf last i)))
-        (nreverse filtered)))))
+  "Find the point of maximum distance from the start — the natural
+   reversal point for any out-and-back stroke.  Verifies that the local
+   direction actually reverses at that point."
+  (let* ((p0 (first points))
+         (pn (car (last points)))
+         (best-i 0)
+         (best-d 0.0d0)
+         (n (length points)))
+    ;; Find furthest point
+    (dotimes (i n)
+      (let ((d (distance p0 (nth i points))))
+        (when (> d best-d) (setf best-d d best-i i))))
+    ;; Must have traveled somewhere meaningful
+    (when (< best-d *scratch-min-travel*)
+      (return-from find-reversal-indices nil))
+    ;; End must be near start relative to max travel
+    (unless (< (distance p0 pn) (* best-d 0.5d0))
+      (return-from find-reversal-indices nil))
+    ;; Must be reasonably far from edges
+    (when (or (< best-i *reversal-window*)
+              (> best-i (- n *reversal-window*)))
+      (return-from find-reversal-indices nil))
+    ;; Verify actual direction reversal at the candidate point
+    (let* ((w *reversal-window*)
+           (before (vector-angle (nth (- best-i w) points) (nth best-i points)))
+           (after  (vector-angle (nth best-i points) (nth (+ best-i w) points)))
+           (delta  (abs (atan (sin (- after before)) (cos (- after before))))))
+      (when (> delta *reversal-angle*)
+        (list best-i)))))
 
 ;;; ============================================================
 ;;; Segment splitting & coalescing
@@ -332,43 +297,35 @@
 ;;; Reversal pairing
 ;;; ============================================================
 
-(defun trim-to-length (points target-len)
-  (let ((acc 0.0d0) (out (list (first points))))
-    (loop for (a b) on points while b
-          for seg = (distance a b)
-          do (incf acc seg) (push b out)
-          while (< acc target-len))
-    (nreverse out)))
-
-(defun trim-from-end (points target-len)
-  "Return the trailing suffix of POINTS closest to TARGET-LEN."
-  (reverse (trim-to-length (reverse points) target-len)))
+(defun opposite-direction-p (dir1 dir2)
+  (let* ((order '(:e :ne :n :nw :w :sw :s :se))
+         (i1 (position dir1 order))
+         (i2 (position dir2 order))
+         (opp (+ i1 4)))
+    (and i1 i2 (<= (min (mod (- i2 opp) 8) (mod (- opp i2) 8)) 2))))
 
 (defun reversal-kind (seg-a seg-b)
-  "Return :scratch, :half-scratch, or NIL."
-  (let* ((rev-b (reverse (copy-list seg-b)))
+  "Return :scratch, :half-scratch, or NIL based on geometry."
+  (let* ((dir-a (displacement-direction (first seg-a) (car (last seg-a))))
+         (dir-b (displacement-direction (first seg-b) (car (last seg-b))))
+         (len-a (path-length seg-a))
+         (len-b (path-length seg-b))
+         (turn-a (abs (signed-total-turning seg-a)))
+         (turn-b (abs (signed-total-turning seg-b)))
          (p0-a (first seg-a))
-         (max-d (loop for p in seg-a maximize (distance p0-a p))))
+         (max-d (loop for p in seg-a maximize (distance p0-a p)))
+         (end-dist (distance p0-a (car (last seg-b)))))
     (when (< max-d *scratch-min-travel*)
       (return-from reversal-kind nil))
-    ;; Path similarity check: compare reversed B with the start of A
-    ;; (trim A to match B's length for half-scratches)
-    (let* ((len-b (path-length seg-b))
-           (a-compare (trim-from-end seg-a len-b))
-           (threshold (* max-d *scratch-similarity*)))
-      (unless (paths-similar-p a-compare rev-b threshold)
-        (return-from reversal-kind nil))
-      ;; Determine scratch vs half-scratch
-      (let ((end-ratio (/ (distance p0-a (car (last seg-b))) max-d)))
-        (cond
-          ;; If end is very close to start → full scratch
-          ;; (only if return is long enough — avoids false scratch on circles)
-          ((and (< end-ratio *scratch-end-ratio*)
-                (> (path-length seg-b) (* 0.6d0 (path-length seg-a))))
-           :scratch)
-          ;; If end is NOT near start but paths match → half-scratch
-          (t
-            :half-scratch))))))
+    (unless (opposite-direction-p dir-a dir-b)
+      (return-from reversal-kind nil))
+    (unless (and (> len-b (* 0.15d0 len-a)) (< len-b (* 6.0d0 len-a)))
+      (return-from reversal-kind nil))
+    (unless (or (and (< turn-a (* 0.5d0 pi)) (< turn-b (* 0.5d0 pi)))
+                (let ((ratio (if (> turn-a 0.01d0) (/ turn-b turn-a) 1.0d0)))
+                  (and (> ratio 0.3d0) (< ratio 3.0d0))))
+      (return-from reversal-kind nil))
+    (if (< (/ end-dist max-d) *scratch-end-ratio*) :scratch :half-scratch)))
 
 ;;; ============================================================
 ;;; Main classifier
@@ -378,43 +335,41 @@
   "Classify a single stroke into a list of gesture objects.
 
    Strategy:
-     1. Dot test — trivial tap detection.
-     2. Circle test — full-loop check BEFORE splitting, to avoid false
-        backtrack fragments on circles.
-     3. Single-gesture test — if no reversals, one gesture.
-     4. Split at reversals → coalesce same-direction → pair reverses."
+     1. Dot test.
+     2. Find reversals, split, coalesce, pair → return.
+     3. If no reversals: circle, corner, or line."
   (let* ((resampled (resample stroke *resample-n*))
          (pts (smooth-points (stroke-points resampled))))
     ;; 1. Dot
     (when (dot-p pts)
       (return-from classify (list (classify-segment pts))))
-    ;; 2. Circle (classify whole stroke before splitting)
-    (when (circle-p pts)
-      (return-from classify (list (classify-segment pts))))
-    ;; 3. Find reversals & split
+    ;; 2. Find reversals & split — do this BEFORE circle check
+    ;;    so circle+chord strokes get split correctly
     (let ((indices (find-reversal-indices pts)))
-      (if (null indices)
-          (list (classify-segment pts))
-          ;; Split, coalesce, then pair reversals
-          (let* ((segments (split-at-indices pts indices))
-                 (coalesced (coalesce-segments segments))
-                 (result nil)
-                 (i 0))
-            (loop while (< i (length coalesced))
-                  for seg = (nth i coalesced)
-                  for next-seg = (nth (1+ i) coalesced)
-                  for rkind = (and next-seg (reversal-kind seg next-seg))
-                  if rkind
-                    do (let ((inner (classify-segment seg)))
-                         (push (if (eq rkind :scratch)
-                                   (make-instance 'scratch :points seg :inner inner)
-                                   (make-instance 'half-scratch :points seg :inner inner))
-                               result)
-                         (incf i 2))
-                  else
-                    do (push (classify-segment seg) result)
-                       (incf i))
-             (nreverse result))))))
+      (when indices
+        (let* ((segments (split-at-indices pts indices))
+               (coalesced (coalesce-segments segments))
+               (result nil)
+               (i 0))
+          (loop while (< i (length coalesced))
+                for seg = (nth i coalesced)
+                for next-seg = (nth (1+ i) coalesced)
+                for rkind = (and next-seg (reversal-kind seg next-seg))
+                if rkind
+                  do (let ((inner (classify-segment seg)))
+                       (push (if (eq rkind :scratch)
+                                 (make-instance 'scratch :points seg :inner inner)
+                                 (make-instance 'half-scratch :points seg :inner inner))
+                             result)
+                       (incf i 2))
+                else
+                  do (push (classify-segment seg) result)
+                     (incf i))
+          (return-from classify (nreverse result)))))
+    ;; 3. No reversals — circle, corner, or line
+    (if (circle-p pts)
+        (list (classify-segment pts))
+        (list (classify-segment pts)))))
 
 ;;; ============================================================
 ;;; Stroke utility (for modifier detection)
