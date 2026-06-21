@@ -28,8 +28,8 @@
 (defun annotate-dots (app tokens)
   (loop for g in tokens
         collect (if (typep g 'dot)
-                    (let* ((s (gesture-stroke g))
-                           (p (and s (first (stroke-points s))))
+                    (let* ((pts (gesture-points g))
+                           (p (and pts (first pts)))
                            (hit (and p (object-at app (point-x p) (point-y p)))))
                       (if hit (cons :tap-object hit) g))
                     g)))

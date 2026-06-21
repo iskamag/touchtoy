@@ -53,13 +53,13 @@
   (close-device (touchpad-fd source)))
 
 (defun map-x (source x)
-  (* (/ (- x (touchpad-x-min source))
-        (max 1 (- (touchpad-x-max source) (touchpad-x-min source))))
+  (* (/ (coerce (- x (touchpad-x-min source)) 'double-float)
+        (max 1.0d0 (coerce (- (touchpad-x-max source) (touchpad-x-min source)) 'double-float)))
      (touchpad-window-w source)))
 
 (defun map-y (source y)
-  (let ((ratio (/ (- y (touchpad-y-min source))
-                  (max 1 (- (touchpad-y-max source) (touchpad-y-min source))))))
+  (let ((ratio (/ (coerce (- y (touchpad-y-min source)) 'double-float)
+                  (max 1.0d0 (coerce (- (touchpad-y-max source) (touchpad-y-min source)) 'double-float)))))
     (if (touchpad-invert-y source)
         (* (- 1.0d0 ratio) (touchpad-window-h source))
         (* ratio (touchpad-window-h source)))))
@@ -320,8 +320,8 @@
                     (let ((annotated
                             (loop for g in raw-list
                                   collect (if (typep g 'dot)
-                                              (let* ((s (gesture-stroke g))
-                                                     (p (and s (first (stroke-points s))))
+                                              (let* ((pts (gesture-points g))
+                                                     (p (and pts (first pts)))
                                                      (hit (and p (object-at app (point-x p) (point-y p)))))
                                                 (if hit (cons :tap-object hit) g))
                                               g))))
