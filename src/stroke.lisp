@@ -119,7 +119,7 @@
     loop spreads its turning evenly (a circle is ~1, a flat oval's pointy tips
     push it to ~5); an arrow's vertex is a sharp SPIKE (~10+).  This is the
     shape-invariant way to tell a genuine (if eccentric) oval from a narrow V.")
-(defparameter *loop-max-straightness* 0.45d0
+(defparameter *loop-max-straightness* 0.40d0
    "max |start-end|/arc-length for a loop.  A closed curve (circle, oval, even a
     3/4 circle) starts and ends near the same point; an open V / arrow does not,
     so this is what keeps a wide arrow -- whose arms orbit enough and whose vertex
@@ -215,6 +215,11 @@
     (case (floor a (/ pi 4.0d0))
       (0 :e) (1 :se) (2 :s) (3 :sw)
       (4 :w) (5 :nw) (6 :n) (7 :ne) (otherwise :e))))
+
+(defun rotate-dir (dir steps)
+  "Rotate a snap8 direction by STEPS steps (positive = 45 deg CW in screen coords)."
+  (let ((dirs '(:e :se :s :sw :w :nw :n :ne)))
+    (nth (mod (+ (position dir dirs) steps) 8) dirs)))
 
 (defun chord-direction (points)
   (snap8 (vector-angle (first points) (car (last points)))))
@@ -363,15 +368,18 @@
          (>= (abs signed) *circle-min-sweep*)
          (< (straightness points) *loop-max-straightness*))))
 
-(defun circle-orbit-p (points)
+(defun circle-orbit-p (points &optional (sharp-points points))
   "Does POINTS describe a closed loop (circle / oval / blob) of any shape,
    drawn once around?  LOOP-ORBIT-P (it orbits once) AND no sharp cusp: the
    interior peak ratio (max/mean windowed turning) is low.  A smooth loop
    spreads its turning evenly; a cusp -- an arrow's vertex, a scratch's
-   turnaround -- spikes.  (The Pluto detector uses LOOP-ORBIT-P directly on its
-   remainder -- its chord transversal has already ruled out a scratch.)"
+   turnaround -- spikes.  SHARP-POINTS (lightly smoothed) is used for cusp
+   detection so that vertices in multi-segment strokes are not flattened by
+   the heavy smoothing applied to POINTS.  (The Pluto detector uses LOOP-ORBIT-P
+   directly on its remainder -- its chord transversal has already ruled out a
+   scratch.)"
   (and (loop-orbit-p points)
-       (< (cusp-peak-ratio points) *circle-max-cusp-ratio*)))
+       (< (cusp-peak-ratio sharp-points) *circle-max-cusp-ratio*)))
 
 (defun cusp-peak-ratio (points)
   "Interior peak ratio of the windowed turning: max |τ_k| / mean |τ_k| over the
@@ -379,7 +387,7 @@
    evenly (ratio ~1; a flat oval's pointy tips push it to ~5); a cusp is a sharp
    spike (an arrow vertex ~10+, a scratch reversal higher).  Shape-invariant,
    unlike the absolute turn."
-  (let* ((tau (windowed-turning (smooth-points points)))
+  (let* ((tau (windowed-turning points))
          (n (length tau))
          (w (max 2 (floor (* n *vertex-window-frac*)))))
     (if (<= n (* 2 w))
@@ -396,7 +404,7 @@
   (multiple-value-bind (ratio gross signed) (centroid-orbit points)
     (declare (ignore ratio gross))
     (make-instance 'circle :points points
-                   :orientation (if (plusp signed) :ccw :cw))))
+                   :orientation (if (plusp signed) :cw :ccw))))
 
 (defun classify-primitive (points)
   "Classify ONE segment with no internal vertex into a primitive gesture.
@@ -418,17 +426,26 @@
      (make-instance 'line :points points :direction (chord-direction points)))
     ((circle-orbit-p points)
      (make-circle points))
-    (t
-     (let ((dir (chord-direction points)))
-       (if (cardinal-direction-p dir)
-           (make-instance 'line :points points :direction dir)
-           (let ((theta (signed-total-turning points)))
-             ;; orientation is meaningful only when the corner actually curves
-             ;; (a quarter-arc); a straight diagonal has none.
-             (make-instance 'corner :points points :direction dir
-                            :orientation (if (> (abs theta) (* 0.25d0 pi))
-                                             (if (plusp theta) :ccw :cw)
-                                             nil))))))))
+     (t
+      (let ((dir (chord-direction points)))
+        (if (cardinal-direction-p dir)
+            (make-instance 'line :points points :direction dir)
+            (let ((theta (signed-total-turning points)))
+              ;; orientation is meaningful only when the corner actually curves
+              ;; (a quarter-arc); a straight diagonal has none.
+              (let ((orientation (if (> (abs theta) (* 0.25d0 pi))
+                                     (if (plusp theta) :cw :ccw)
+                                     nil)))
+                ;; The corner direction is the POINTING direction (the
+                ;; convex side of the arc), not the chord.  For a screen-CW
+                ;; arc the centre is 90 deg CW from the chord, so the
+                ;; pointing direction is 90 deg CCW (snap8 -2); for a
+                ;; screen-CCW arc it is 90 deg CW (snap8 +2).
+                (make-instance 'corner :points points
+                               :direction (if orientation
+                                              (rotate-dir dir (if (eq orientation :cw) -2 2))
+                                              dir)
+                               :orientation orientation))))))))
 
 ;;; ============================================================
 ;;; 2  Vertex detection: split a stroke into segments
@@ -526,35 +543,39 @@
           (setf ux (/ ux n) uy (/ uy n))
           (overlap-residual arm-a (reflect-arm arm-b pivot ux uy) scale))))))
 
-(defun reversal-pair (seg-a seg-b scale)
+(defun reversal-pair (seg-a seg-b scale &key (pause-p :unknown))
   "If SEG-A and SEG-B form a retrace or mirror pair, return :scratch or
-   :half-scratch, else NIL.  SEG-A ends at the pivot; SEG-B starts at it."
+   :half-scratch, else NIL.  SEG-A ends at the pivot; SEG-B starts at it.
+   PAUSE-P is T (timing pause = braking), NIL (no pause = continuous), or
+   :UNKNOWN (no timing data).  A braking pause means the motion reversed
+   (scratch); continuous motion means a mirror (half-scratch); a pause with
+   no retrace/mirror means two separate gestures (change of intent)."
   (let* ((pivot (car (last seg-a)))
          (start (first seg-a))
          (end   (car (last seg-b)))
          (la (path-length seg-a)) (lb (path-length seg-b))
          (ratio (if (> la 1d-6) (/ lb la) 0d0))
-         ;; arms measured FROM the pivot outward
          (arm-a (reverse seg-a))
          (arm-b seg-b)
          (phi (angle-between (- (point-x start) (point-x pivot))
                              (- (point-y start) (point-y pivot))
                              (- (point-x end)   (point-x pivot))
-                             (- (point-y end)   (point-y pivot)))))
-    (cond
-      ;; scratch: arms collinear (small φ) and overlapping.  Return length is
-      ;; allowed to be short (0.25..4); the overlap is measured on the shorter arm.
-      ((and (< phi *fold-angle*)
-            (< 0.25d0 ratio 4.0d0)
-            (< (overlap-residual arm-a arm-b scale) *overlap-residual*))
-       :scratch)
-      ;; half-scratch: arms diverge (large φ) and are mirror-symmetric.  Arm
-      ;; lengths may be very asymmetric (a checkmark has a short down-stroke and
-      ;; a long up-stroke, ratio ~2-3), and the mirror-residual is measured over
-      ;; the shorter arm, so the ratio bound is loose (matching scratch).
-      ((and (>= phi *fold-angle*)
-            (< 0.25d0 ratio 4.0d0)
-            (< (mirror-residual arm-a arm-b pivot scale) *mirror-residual*))
+                             (- (point-y end)   (point-y pivot))))
+          (collinear (< phi *fold-angle*))
+          (overlap (< (overlap-residual arm-a arm-b scale) *overlap-residual*))
+          (mirror (< (mirror-residual arm-a arm-b pivot scale) *mirror-residual*)))
+     (cond
+       ;; scratch: braking pause (or unknown) + collinear retrace
+       ((and (not (eq pause-p nil)) collinear overlap (< 0.25d0 ratio 4.0d0))
+        :scratch)
+       ;; half-scratch: continuous (no pause) + mirror OR collinear-overlap;
+       ;; also unknown timing + diverging mirror.  When timing is known,
+       ;; mirror requires overlap: a pause + diverging + no overlap = two
+       ;; separate gestures.  When unknown (synthetic), allow any mirror.
+       ((and (< 0.25d0 ratio 4.0d0)
+             (or (and (>= phi *fold-angle*) mirror
+                      (or (eq pause-p :unknown) overlap))
+                 (and (eq pause-p nil) collinear overlap)))
        :half-scratch)
       (t nil))))
 
@@ -574,8 +595,8 @@
                         (>= (rad j) (* 0.6d0 rmean)))
               do (let* ((run (loop for k from i to j collect (aref v k)))
                         (rmin (loop for k from i to j minimize (rad k))))
-                   (when (and (> (straightness run) 0.85d0)
-                              (< rmin (* 0.5d0 rmean)))
+                    (when (and (> (straightness run) 0.88d0)
+                               (< rmin (* 0.5d0 rmean)))
                      (when (or (null best)
                                (> (- j i) (- (second best) (first best))))
                        (setf best (list i j run)))))))
@@ -612,90 +633,158 @@
             (let* ((i (first chord)) (j (second chord))
                    (rem (append (loop for k below i collect (aref v k))
                                 (loop for k from (1+ j) below n collect (aref v k)))))
-              (when (loop-orbit-p rem)
-                (values (chord-direction (third chord)) rem)))))))))
+              (multiple-value-bind (rem-ratio rem-gross rem-signed) (centroid-orbit rem)
+                (declare (ignore rem-ratio rem-gross))
+                (when (and (>= (abs rem-signed) *circle-min-sweep*)
+                           (< (straightness rem) *loop-max-straightness*)
+                           ;; The remainder must be a SMOOTH loop (no cusp).
+                           ;; A genuine Pluto's remainder is a circle; a
+                           ;; half-scratch's remainder has a cusp from the arm.
+                           (< (cusp-peak-ratio rem) *circle-max-cusp-ratio*))
+                  (values (chord-direction (third chord)) rem))))))))))
 
 ;;; ============================================================
 ;;; Main single-stroke classifier
 ;;; ============================================================
 
+(defun compute-timing (pts)
+  "Return (values dts dt-median has-pauses) for resampled PTS."
+  (let* ((dts (loop for (a b) on pts while b
+                   collect (- (point-t b) (point-t a))))
+         (sorted (sort (copy-list dts) #'<))
+         (mid (nth (floor (length dts) 2) sorted))
+         (dt-median (if (and mid (> mid 0)) mid 0))
+         ;; 30x: single gestures peak at ~22x, compounds start at ~39x
+         (has-pauses (and (> dt-median 0)
+                          (loop for d in dts thereis (> d (* 30 dt-median))))))
+    (values dts dt-median has-pauses)))
+
+(defun find-timing-vertices (dts dt-median)
+  "Vertex indices where dt > 10x median (compound junctions + scratch reversals).
+   Ignores the last 2 points (finger-lift spikes)."
+  (let ((n (length dts)))
+    (loop for i from 0 below n
+          when (and (> (nth i dts) (* 10 dt-median))
+                    (< i (- n 2)))
+          collect i)))
+
+(defun refine-vertex (v dts)
+  "Shift vertex V to the position of maximum dt within +/-3."
+  (let ((best-v v) (best-dt 0))
+    (loop for off from -3 to 3
+          for j = (+ v off)
+          when (and (>= j 0) (< j (length dts)))
+          do (when (> (nth j dts) best-dt)
+               (setf best-dt (nth j dts) best-v j)))
+    best-v))
+
+(defun try-whole-stroke (pts pts-sharp scale dts dt-median has-pauses)
+  "Attempt single-gesture classification. Returns a gesture list or NIL."
+  ;; Circle scratch (double traversal): forwards+backwards circle.
+  (multiple-value-bind (cs-ratio cs-gross cs-signed) (centroid-orbit pts)
+    (when (and (>= cs-gross (* 3.5d0 pi))
+               (>= cs-ratio *circle-min-radius-ratio*)
+               (< (straightness pts) *loop-max-straightness*))
+      (return-from try-whole-stroke
+        (if (< (abs cs-signed) (* 1.0d0 pi))
+            (let ((vertices (find-vertices pts-sharp)))
+              (if (and vertices (= (length vertices) 1))
+                  (let* ((v (first vertices))
+                         (seg-a (subseq pts 0 (1+ v)))
+                         (inner (classify-inner seg-a)))
+                    (list (make-instance 'scratch :points pts :inner inner)))
+                  (list (make-circle pts))))
+            (list (make-circle pts))))))
+  ;; Pluto (circle half-scratch): skip if compound or sharp reversal.
+  (unless (or has-pauses
+              (let ((tau (windowed-turning pts-sharp)))
+                (loop for i below (length tau)
+                      thereis (> (abs (aref tau i)) (* 0.9d0 pi)))))
+    (multiple-value-bind (chord-dir loop-pts) (circle-half-scratch-p pts)
+      (when chord-dir
+        (return-from try-whole-stroke
+          (list (make-instance 'half-scratch :points pts
+                               :inner (make-circle loop-pts) :direction chord-dir))))))
+  ;; Whole-stroke circle/oval.
+  (unless has-pauses
+    (when (circle-orbit-p pts pts-sharp)
+      (return-from try-whole-stroke (list (make-circle pts)))))
+  nil)
+
+(defun classify-segments (pts pts-sharp scale dts dt-median has-pauses)
+  "Split stroke at vertices and classify each segment.
+   Primitives are classified first, then adjacent pairs are tested for
+   scratch/half-scratch rewrite rules (coalescing)."
+  (let ((vertices
+          (if has-pauses
+              (find-timing-vertices dts dt-median)
+              (let ((geo (find-vertices pts-sharp)))
+                (if (> dt-median 0)
+                    (loop for v in geo collect (refine-vertex v dts))
+                    geo)))))
+    (when (null vertices)
+      (return-from classify-segments (list (classify-primitive pts))))
+    (let* ((segs (coerce (split-at-vertices pts vertices) 'vector))
+           (n (length segs)))
+      ;; Pass 1: classify each segment as a primitive.
+      ;; Pass 2: scan left-to-right for adjacent pairs that form a
+      ;; scratch or half-scratch (rewrite rule).  When a pair is
+      ;; coalesced, the compound token replaces both, and we restart
+      ;; the scan so the new token can attend to its new neighbors.
+      (let ((tokens (loop for i from 0 below n collect (classify-primitive (aref segs i))))
+            (merged (make-array n :initial-element nil)))
+        (loop for i from 0 below n
+              for j = (1+ i)
+              when (and (< j n) (not (aref merged i)) (not (aref merged j)))
+              do (let* ((a (aref segs i))
+                        (b (aref segs j))
+                        (v-idx (and (< i (length vertices)) (nth i vertices)))
+                        (pause-p (if (> dt-median 0)
+                                     (and v-idx (< v-idx (length dts))
+                                          (> (nth v-idx dts) (* 5 dt-median)))
+                                     :unknown))
+                        (kind (reversal-pair a b scale :pause-p pause-p)))
+                   (when kind
+                     ;; Backward absorption: try extending arm A to absorb
+                     ;; the previous segment (same gesture, split by a false
+                     ;; geometric vertex like a corner's bend).
+                     (let ((start i) (arm-a a))
+                       (when (and (> i 0) (not (aref merged (1- i))))
+                         (let* ((prev (aref segs (1- i)))
+                                (combined (append prev (rest arm-a)))
+                                (ext-kind (reversal-pair combined b scale :pause-p pause-p)))
+                           (when (eq ext-kind kind)
+                             (setf arm-a combined
+                                   start (1- i)
+                                   (aref merged start) :compound))))
+                       (let ((inner (classify-inner
+                                     (butlast arm-a (max 1 (floor (length arm-a) 8))))))
+                         (setf (nth start tokens)
+                               (if (eq kind :scratch)
+                                   (make-instance 'scratch :points (append arm-a (rest b)) :inner inner)
+                                   (make-instance 'half-scratch :points (append arm-a (rest b)) :inner inner
+                                                  :direction (chord-direction (append arm-a (rest b))))))
+                         (setf (aref merged i) :compound
+                               (aref merged j) t))))))
+        (loop for i from 0 below n
+              unless (eq (aref merged i) t)
+              collect (nth i tokens))))))
+
 (defun classify (stroke)
   "Classify a single stroke into a list of gesture objects."
   (let* ((raw (stroke-points stroke))
-         ;; Adaptive resample count: cap N so adjacent samples are >= ~2px apart.
-         ;; A short stroke forced to 64 points oversamples (0.6px spacing on a
-         ;; 40px tap), and per-pixel jitter then dominates each tangent delta,
-         ;; manufacturing false cusps.  Real cusps are unaffected (long strokes
-         ;; still get the full 64).
          (rn (max *seg-min-pts* (min *resample-n* (floor (path-length raw) 2))))
          (resampled (resample-list raw rn))
-         ;; Two smoothings of the SAME resampling (so indices align):
-          ;;   * pts-sharp (light, preserves cusps) -> vertex detection
-          ;;   * pts       (heavy, denoised)        -> turning / primitive math
          (pts-sharp (smooth-points resampled))
-         (pts (smooth-n resampled *smooth-passes*))
-         (scale (stroke-scale pts)))
+         (pts (smooth-n resampled *smooth-passes*)))
     (when (dot-p pts)
       (return-from classify (list (make-instance 'dot :points pts))))
     (when (< (length pts) *seg-min-pts*)
       (return-from classify (list (classify-primitive pts))))
-    ;; A circle drawn forwards then backwards (a "scratch of a circle") is, per
-    ;; the spec, still just a circle -- it overlaps itself.  Its SIGNED sweep
-    ;; cancels to ~0 (so CIRCLE-ORBIT-P rejects it) and the turnaround is a cusp,
-    ;; so it would otherwise be split into a scratch-of-circle.  Catch it here by
-    ;; GROSS sweep: a double traversal orbits ~4pi, far above any single loop
-    ;; (~2pi) or a line-scratch (~2pi, doesn't orbit).
-    (multiple-value-bind (cs-ratio cs-gross cs-signed) (centroid-orbit pts)
-      (declare (ignore cs-signed))
-      (when (and (>= cs-gross (* 3.5d0 pi))
-                 (>= cs-ratio *circle-min-radius-ratio*)
-                 (< (straightness pts) *loop-max-straightness*))
-        (return-from classify (list (make-circle pts)))))
-    ;; The half-scratch of a circle (Pluto ⯖): a loop with a chord through it.
-    ;; Runs BEFORE the plain circle check: an off-centre chord does not pull the
-    ;; whole-stroke radius ratio below the loop threshold, so a Pluto would
-    ;; otherwise be swallowed by the circle check.  Both are whole-stroke (an
-    ;; oval's closure point would masquerade as a cusp and shatter the loop).
-    (multiple-value-bind (chord-dir loop-pts) (circle-half-scratch-p pts)
-      (when chord-dir
-        (return-from classify
-          (list (make-instance 'half-scratch :points pts
-                               :inner (make-circle loop-pts) :direction chord-dir)))))
-    ;; A whole-stroke loop (circle, oval, blob) is caught here, BEFORE vertex
-    ;; detection: an oval's closure point would otherwise masquerade as a cusp
-    ;; and split a single loop into bogus segments.
-    (when (circle-orbit-p pts)
-      (return-from classify (list (make-circle pts))))
-    (let ((vertices (find-vertices pts-sharp)))
-      (when (null vertices)
-        (return-from classify (list (classify-primitive pts))))
-      ;; compound: pair adjacent segments into scratch / half-scratch, else
-      ;; emit each segment as its own primitive (several glyphs per stroke).
-      (let* ((segs (coerce (split-at-vertices pts vertices) 'vector))
-             (n (length segs))
-             (i 0) (out nil))
-        (loop while (< i n) do
-          (let* ((a (aref segs i))
-                 (b (and (< (1+ i) n) (aref segs (1+ i))))
-                 (kind (and b (reversal-pair a b scale))))
-            (cond
-              (kind
-                ;; Read the inner shape from arm A with the cusp neighbourhood
-                ;; trimmed off: heavy smoothing bleeds the return arc across the
-                ;; sharp reversal into A's tail, which would otherwise inflate
-                ;; its curvature and turn a corner-scratch's inner into a line.
-                (let ((inner (classify-inner
-                              (butlast a (max 1 (floor (length a) 8))))))
-                  (push (if (eq kind :scratch)
-                            (make-instance 'scratch :points (append a (rest b)) :inner inner)
-                            (make-instance 'half-scratch :points (append a (rest b)) :inner inner
-                                           :direction (chord-direction (append a (rest b)))))
-                        out)
-                  (incf i 2)))
-              (t
-                (push (classify-primitive a) out)
-                (incf i)))))
-        (nreverse out)))))
+    (multiple-value-bind (dts dt-median has-pauses) (compute-timing pts)
+      (let ((scale (stroke-scale pts)))
+        (or (try-whole-stroke pts pts-sharp scale dts dt-median has-pauses)
+            (classify-segments pts pts-sharp scale dts dt-median has-pauses))))))
 
 ;;; ============================================================
 ;;; Stroke utilities (used by the input layer)

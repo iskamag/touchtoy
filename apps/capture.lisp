@@ -72,7 +72,7 @@
 (defmethod capture-flush ((app capture-app))
   (let ((hist (history (session app))))
     (when (> (length hist) (capture-saved app))
-      (loop for i from (capture-saved app) below (length hist)
+      (loop for i from 0 below (- (length hist) (capture-saved app))
             for st = (nth i hist)
             when st
               do (incf (capture-count app))

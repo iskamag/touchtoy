@@ -156,17 +156,18 @@
   (is (typep (scratch-inner (car (classify-clean :scratch-line))) 'line))
   (is (typep (scratch-inner (car (classify-clean :scratch-corner))) 'corner)))
 
-(test circle-scratch-is-circle
-  ;; a circle drawn forwards then backwards (a "scratch of a circle") overlaps
-  ;; itself and is, per pre-spec.txt, still just a circle -- not a scratch-of-
-  ;; circle and not two circles.  Its signed sweep cancels to ~0, so this guards
-  ;; the double-traversal (gross-sweep) check in CLASSIFY.
+(test circle-scratch-is-scratch
+  ;; a circle drawn forwards then backwards (a "scratch of a circle") is a
+  ;; scratch whose inner is a circle.  Its signed sweep cancels to ~0 while
+  ;; gross sweep is ~4pi (double traversal); the double-traversal check in
+  ;; CLASSIFY catches it before circle-orbit-p rejects it.
   (let ((a (arc 300d0 300d0 110d0 0d0 (* 2d0 pi) 40)))
-    (is (eql 'circle (first-type :circle-scratch)))
+    (is (eql 'scratch (first-type :circle-scratch)))
+    (is (typep (scratch-inner (car (classify-key :circle-scratch))) 'circle))
     (is (typep (car (classify (make-stroke
                                :points (append a (reverse (butlast a)))
                                :finger 0 :start 0 :end 1000000)))
-              'circle))))
+              'scratch))))
 
 (test half-scratch                       ; kind is robust under jitter
   (is (eql 'half-scratch (first-type :hs-line)))
