@@ -406,7 +406,7 @@
     (make-instance 'circle :points points
                    :orientation (if (plusp signed) :cw :ccw))))
 
-(defun classify-primitive (points)
+(defun classify-primitive (points &key (allow-dot t))
   "Classify ONE segment with no internal vertex into a primitive gesture.
 
    Only three outcomes: dot, circle (any closed loop, by orbit), or a
@@ -418,14 +418,15 @@
    A stationary tap has path-length ~0, so RESAMPLE-LIST returns the original
    few samples unchanged; it must still read as a dot, so DOT-P is checked BEFORE
    the minimum-point fallback (which would otherwise default a no-movement tap to
-   a line)."
+   a line).  When ALLOW-DOT is NIL (compound segment), a small segment is
+   classified as a line instead — a dot only exists on its own."
   (cond
-    ((dot-p points)
+    ((and allow-dot (dot-p points))
      (make-instance 'dot :points points))
-    ((< (length points) *seg-min-pts*)
-     (make-instance 'line :points points :direction (chord-direction points)))
+     ((< (length points) *seg-min-pts*)
+      (make-instance 'line :points points :direction (chord-direction points)))
      ((circle-orbit-p points (smooth-points points))
-     (make-circle points))
+      (make-circle points))
      (t
       (let ((dir (chord-direction points)))
         (if (cardinal-direction-p dir)
@@ -581,10 +582,8 @@
 
 (defun find-chord-transversal (v cx cy rmean)
   "The longest STRAIGHT run through the disk: both endpoints on the loop
-   boundary (radius >= 0.6 rmean) and the run dips near the centre
-   (min radius < 0.3 rmean).  A Pluto chord is exactly this; a scratch's arm is
-   not -- it has one end at the cusp, near the centre, so it can never span the
-   disk with both ends on the boundary.  Returns (list start end run) or NIL."
+   boundary (radius >= 0.6 rmean) and the run dips into the interior
+   (min radius < 0.5 rmean).  Returns (list start end run) or NIL."
   (let* ((n (length v))
          (c (make-point :x cx :y cy))
          (best nil))
@@ -595,11 +594,11 @@
                         (>= (rad j) (* 0.6d0 rmean)))
               do (let* ((run (loop for k from i to j collect (aref v k)))
                         (rmin (loop for k from i to j minimize (rad k))))
-                    (when (and (> (straightness run) 0.88d0)
-                               (< rmin (* 0.5d0 rmean)))
-                     (when (or (null best)
-                               (> (- j i) (- (second best) (first best))))
-                       (setf best (list i j run)))))))
+                   (when (and (> (straightness run) 0.88d0)
+                              (< rmin (* 0.5d0 rmean)))
+                    (when (or (null best)
+                              (> (- j i) (- (second best) (first best))))
+                      (setf best (list i j run)))))))
       best)))
 
 (defun circle-half-scratch-p (points)
@@ -637,9 +636,6 @@
                 (declare (ignore rem-ratio rem-gross))
                 (when (and (>= (abs rem-signed) *circle-min-sweep*)
                            (< (straightness rem) *loop-max-straightness*)
-                           ;; The remainder must be a SMOOTH loop (no cusp).
-                           ;; A genuine Pluto's remainder is a circle; a
-                           ;; half-scratch's remainder has a cusp from the arm.
                            (< (cusp-peak-ratio rem) *circle-max-cusp-ratio*))
                   (values (chord-direction (third chord)) rem))))))))))
 
@@ -714,9 +710,17 @@
 (defun rewrite-segments (segs vertices dts dt-median scale)
   "Classify segments as primitives, then apply scratch/half-scratch
    rewrite rules to coalesce adjacent pairs.  Returns a gesture list."
-  (let* ((n (length segs))
-         (tokens (loop for i from 0 below n collect (classify-primitive (aref segs i))))
-         (merged (make-array n :initial-element nil)))
+  (labels ((trim (seg)
+             "Remove a few points from each end for cleaner primitive
+              classification.  Transition points near a vertex carry
+              curvature/direction from the adjacent gesture."
+             (let ((n (length seg)) (k 3))
+               (if (<= n (* 2 k)) seg
+                   (subseq seg k (- n k))))))
+    (let* ((n (length segs))
+           (tokens (loop for i from 0 below n
+                         collect (classify-primitive (trim (aref segs i)) :allow-dot nil)))
+           (merged (make-array n :initial-element nil)))
     (loop for i from 0 below n
           for j = (1+ i)
           when (and (< j n) (not (aref merged i)) (not (aref merged j)))
@@ -749,48 +753,70 @@
                            (aref merged j) t))))))
     (loop for i from 0 below n
           unless (eq (aref merged i) t)
-          collect (nth i tokens))))
+          collect (nth i tokens)))))
 
 (defun classify-segments (pts pts-sharp scale dts dt-median has-pauses)
   "Split stroke at vertices and classify each segment.
    For compound strokes (has-pauses), use the UNION of timing and
    geometric vertices — timing pauses aren't always at the junction.
    For single-gesture strokes, use geometric vertices only.
-   Backward elimination removes spurious vertices (fewest tokens wins)."
+   Backward elimination removes spurious vertices (fewest tokens wins).
+   A dot can only exist on its own — never as part of a compound."
   (let* ((geo (find-vertices pts-sharp))
          (geo (if (> dt-median 0)
                  (loop for v in geo collect (refine-vertex v dts))
                  geo))
          (timing (when has-pauses (find-timing-vertices dts dt-median)))
-         (vertices (if has-pauses
-                        (sort (remove-duplicates (append geo timing)) #'<)
-                        geo)))
-    (when (null vertices)
+         (all-vertices (if has-pauses
+                           (sort (remove-duplicates (append geo timing)) #'<)
+                           geo)))
+    ;; Filter out vertices that would create a segment shorter than
+    ;; *seg-min-pts* — these are either finger-lift spikes or jitter
+    ;; artifacts, not real junctions.  Also prevents dots from
+    ;; appearing as part of a compound stroke.
+    (when (null all-vertices)
       (return-from classify-segments (list (classify-primitive pts))))
-    (let ((result (rewrite-segments (coerce (split-at-vertices pts vertices) 'vector)
-                                     vertices dts dt-median scale)))
-      ;; Backward elimination: try removing each vertex one at a time.
-      ;; If removal reduces the token count, the vertex was spurious.
-      ;; Break ties by preferring splits where the first segment is
-      ;; more LINE-like (higher straightness = cleaner primitive).
-      (if (and (> (length vertices) 1) (> (length result) 1))
-          (let ((best result) (best-len (length result))
-                (best-score (if vertices
-                                (straightness (subseq pts 0 (1+ (first vertices))))
-                                0.0d0)))
-            (loop for i from 0 below (length vertices)
-                  for sub-v = (append (subseq vertices 0 i) (subseq vertices (1+ i)))
-                  for sub-segs = (coerce (split-at-vertices pts sub-v) 'vector)
-                  for sub-result = (rewrite-segments sub-segs sub-v dts dt-median scale)
-                  for sub-len = (length sub-result)
-                  for sub-score = (if sub-v
-                                      (straightness (subseq pts 0 (1+ (first sub-v))))
-                                      0.0d0)
-                  when (or (< sub-len best-len)
-                          (and (= sub-len best-len) (> sub-score best-score)))
-                  do (setf best sub-result best-len sub-len best-score sub-score))
-            best)
-          result))))
+    (let ((vertices
+            (loop for v in all-vertices
+                  when (and (>= v *seg-min-pts*)
+                            (<= v (- (length pts) *seg-min-pts* 1)))
+                    collect v)))
+      (when (null vertices)
+        (return-from classify-segments (list (classify-primitive pts))))
+      (let ((result (rewrite-segments (coerce (split-at-vertices pts vertices) 'vector)
+                                       vertices dts dt-median scale)))
+        ;; Backward elimination: try removing each vertex one at a time.
+        ;; If removal reduces the token count, the vertex was spurious.
+        ;; Break ties by preferring splits where the first segment is
+        ;; more LINE-like (higher straightness = cleaner primitive).
+        (let ((best result) (best-len (length result)))
+          (when (and (> (length vertices) 1) (> best-len 1))
+            (let ((best-score (straightness (subseq pts 0 (1+ (first vertices))))))
+              (loop for i from 0 below (length vertices)
+                    for sub-v = (append (subseq vertices 0 i) (subseq vertices (1+ i)))
+                    for sub-segs = (coerce (split-at-vertices pts sub-v) 'vector)
+                    for sub-result = (rewrite-segments sub-segs sub-v dts dt-median scale)
+                    for sub-len = (length sub-result)
+                    for sub-score = (if sub-v
+                                        (straightness (subseq pts 0 (1+ (first sub-v))))
+                                        0.0d0)
+                    when (or (< sub-len best-len)
+                            (and (= sub-len best-len) (> sub-score best-score)))
+                    do (setf best sub-result best-len sub-len best-score sub-score))))
+          ;; Sanity checks for false vertices:
+          ;; 1. Non-compound with high straightness: a single line/corner.
+          ;;    A scratch/half-scratch from a false jitter vertex is
+          ;;    overridden.  Real scratches have low straightness.
+          ;; 2. Compound with > 3 tokens: timing vertices from touchpad
+          ;;    reporting gaps created false junctions.  Fall back to
+          ;;    a single primitive if that produces fewer tokens.
+          (cond
+            ((and (not has-pauses) (> (straightness pts) 0.8d0))
+             (list (classify-primitive pts)))
+            ((and has-pauses (> best-len 3))
+             (let ((single (list (classify-primitive pts))))
+               (if (< (length single) best-len) single best)))
+            (t best)))))))
 
 (defun classify (stroke)
   "Classify a single stroke into a list of gesture objects."
