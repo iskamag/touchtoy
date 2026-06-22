@@ -62,7 +62,24 @@ Turning at `i`: `Δ_i = wrap(θ_{i+1} − θ_i) ∈ (−π, π]`.
 
 ---
 
-## 1. Loop detection — by orbit, not by tangent turning
+## 1. Timing — compound stroke detection
+
+Each resampled point carries a timestamp `t_i`. The **inter-point delta**
+`δ_i = t_{i+1} − t_i` reveals the finger's speed: a **pause** (δ ≫ median)
+means the finger decelerated — either a braking reversal (scratch) or a change
+of intent between separate gestures.
+
+- **dt-median** = median of all `δ_i`.
+- **has-pauses** = any `δ_i > 30 × dt-median`. Single gestures (circles, Plutos)
+  have natural timing variation up to ~22×; compounds start at ~39×.
+
+When `has-pauses` is true, whole-stroke checks (Pluto, circle-orbit) are
+**skipped** — a compound stroke has enough sweep and straight runs to fool
+those detectors, but the pause proves it's multiple gestures.
+
+---
+
+## 2. Loop detection — by orbit, not by tangent turning
 
 A `circle` is **any closed loop**: a circle, an oval, a blobby loop, even one
 that does not quite close. The question is shape-invariant: *does the path orbit
@@ -73,41 +90,26 @@ about the centroid `C`, and accumulate, over the lightly-smoothed points:
 - **Gross sweep** `G_φ = Σ |wrap(φ_{i+1} − φ_i)|` — total bending ignoring sign.
 - **Radius ratio** `r_min / r_mean` — does the path hug the centre, or cross it?
 
-These are coarse, position-based quantities, so a few pixels of jitter barely
-move them. The old classifier summed wrapped *tangent* deltas (`|Θ| ≥ 1.25π`,
-`|Θ|/G > 0.58`) and so implicitly demanded a round, smoothly-closed loop: an oval
-split at its closure point, or a jittery loop whose monotone ratio collapsed,
-read as a `corner` or a `scratch`. Real touchpad circles are ovals, they don't
-close, and they are messy — that detector was broken on exactly the input it
-needed to handle.
-
 `LOOP-ORBIT-P` (a closed loop drawn once around) requires all of:
 
 1. **`r_min / r_mean ≥ *circle-min-radius-ratio*`** (≈ 0.25) — the path hugs the
    centre. A line/corner crosses its centroid (`ratio → 0`); a loop does not.
-2. **`|Φ| ≥ *circle-min-sweep*`** (≈ 1.4π) — drawn once, one way. A bowed
-   scratch's out-and-back arms cancel to `Φ ≈ 0` even though their gross travel
-   is ~2π, so this is what keeps a lens-shaped retrace out while letting a 3/4
-   circle (≈ 1.5π) in. A half-circle at exactly π stays out.
+2. **`|Φ| ≥ *circle-min-sweep*`** (≈ 1.4π) — drawn once, one way.
 3. **`σ < *loop-max-straightness*`** (≈ 0.45) — closure. A loop begins and ends
-   near the same point; an open V / arrow does not, however wide its opening.
+   near the same point; an open V / arrow does not.
 
 and `CIRCLE-ORBIT-P` (a genuine circle / oval) adds:
 
 4. **interior peak ratio `max|τ_k| / mean|τ_k| < *circle-max-cusp-ratio*`**
-   (≈ 7), where `τ_k` is the windowed turning of §2 over the *interior* (the
-   closure kink at the stroke's very ends is excluded).  This is what tells a
-   genuine oval from an arrow: a smooth loop spreads its turning evenly (a circle
-   ≈ 1, a flat oval's pointy tips push it to ~5), while a cusp is a sharp *spike*
-   — an arrow vertex ~10+, a scratch reversal higher.  Unlike an absolute-turn
-   threshold it is shape-invariant, so a very flat oval's high tip curvature does
-   not read as a cusp. (Measured: ovals ≤ ~5, arrow vertices ≥ ~10.)
+   (≈ 7), where `τ_k` is the windowed turning of §3.  This is what tells a
+   genuine oval from an arrow: a smooth loop spreads its turning evenly, while
+   a cusp is a sharp *spike*.
 
 A `circle`'s orientation is `sign(Φ)`.
 
 ---
 
-## 2. Vertices — splitting one stroke into segments
+## 3. Vertices — splitting one stroke into segments
 
 A scratch, a half-scratch, an arrow, or several glyphs drawn in one stroke all
 share one feature: **the path has one or more sharp corners** — points where the
@@ -126,34 +128,40 @@ windowed turning over a small window `w = N/12`:
 - `|τ_{k*}|` is a local maximum, and
 - `|τ_{k*}| ≥ θ_vertex` (≈ `0.30π`) — the turn is sharp, and
 - **peak** `|τ_{k*}| ≥ *vertex-peak-ratio* · mean(|τ|)` (≈ `1.9 ×`) — the cusp
-  spikes far above the stroke's average windowed turning.
-
-The peak test (not `|τ|/G`) is what distinguishes a sharp vertex from a smooth
-circle: a circle's windowed turning is uniform (`peak ≈ mean`), while a cusp
-spikes above it. Unlike `|τ|/G`, the peak test still fires when the arms
-themselves are curved (a scratch of an arc).
+   spikes far above the stroke's average windowed turning.
 
 **Two smoothings, one resampling.** Turning math wants the path *heavily*
 smoothed; cusp detection wants it *lightly* smoothed. Both share indices:
 vertices are found on a light (1-pass) copy, while loop/primitive math uses a
 heavy (3-pass) copy.
 
+**Timing refinement.** When timestamps are available, each geometric vertex is
+shifted to the position of maximum `δ_i` within ±3 positions. The geometric
+vertex is often 1–2 positions off from the actual timing pause.
+
+**Backward elimination.** After splitting and classifying, if extra vertices
+produce spurious tokens, each vertex is tried for removal. If removing a vertex
+reduces the token count, it was spurious (e.g. a corner's bend detected as a
+junction). Ties are broken by preferring splits where the first segment has
+higher straightness (more LINE-like = cleaner primitive).
+
 Collect **all** vertices (non-maximal-suppressed). They split the stroke into
 segments `[0..k₁], [k₁..k₂], …`.
 
-- **0 vertices** ⇒ one primitive (§3).
-- **≥1 vertex** ⇒ a compound stroke (§4).
+- **0 vertices** ⇒ one primitive (§4).
+- **≥1 vertex** ⇒ a compound stroke (§5).
 
 ---
 
-## 3. Primitive (single-segment) classification
+## 4. Primitive (single-segment) classification
 
 Given one segment, in this order:
 
 1. **Dot** — `S < dotₛ` **and** `L < dotₗ`. A tap. (Absolute px is fine; a tap is
    defined by being small on the device.)
 
-2. **Circle** — `LOOP-ORBIT-P` (§1). Any closed loop.
+2. **Circle** — `CIRCLE-ORBIT-P` (§2). Any closed loop. Uses a lightly-smoothed
+   copy for cusp detection (cusps are flattened by heavy smoothing).
 
 3. **Line or corner** — snap the chord direction `snap8(angle(P_{N-1} − P_0))`:
    - a **cardinal** (`N/E/S/W`) → **`line`** with that direction;
@@ -162,20 +170,24 @@ Given one segment, in this order:
      for a straight diagonal.
 
 A half-circle arc (`|Φ| ≈ π`) sits below the loop threshold and degrades to its
-chord direction (a line/corner by the snap above). The spec only blesses 90° and
-360° arcs; a half-circle has no token of its own.
+chord direction (a line/corner by the snap above).
 
 ---
 
-## 4. Scratch vs half-scratch — the corrected discriminator
+## 5. Scratch vs half-scratch — rewrite rules
 
-Take two adjacent segments `A` (before a vertex) and `B` (after it). The spec:
+A scratch is not a *shape* — it is a **rewrite rule** on adjacent tokens. The
+classifier first classifies all segments as primitives (§4), then scans for
+adjacent pairs that can be **coalesced** into a compound gesture.
 
-- **scratch** = "do the gesture, then repeat it *backwards*" → `B` **retraces** `A`.
-- **half-scratch** = the arrow / the Aries ♈ → `B` is the **mirror** of `A`.
+### The rewrite
 
-The correct, length-invariant quantity is the **opening angle** between the two
-arms at the vertex. Let `pivot` be the vertex, and
+Given two adjacent segments `A` (before a vertex) and `B` (after it):
+
+- **scratch** = `B` **retraces** `A` → arms collinear + overlapping.
+- **half-scratch** = `B` is the **mirror** of `A` → arms diverge symmetrically.
+
+The **opening angle** `φ` between the two arms at the vertex determines which:
 
 ```
 vA = P_start − pivot      (vector from the cusp back along arm A)
@@ -183,61 +195,63 @@ vB = P_end   − pivot      (vector from the cusp out along arm B)
 φ  = angle(vA, vB) ∈ [0, π]
 ```
 
-`φ` depends only on *directions*, never lengths. Then:
-
 - **`φ < φ_fold` (≈ `0.15π`)** → arms collinear → **retrace** → **scratch**.
   Cross-check: reverse `B`, resample both arms from the pivot outward, require
-  mean `|A_i − B_i| / S < ε_overlap`. (A short return still overlaps the *start*
-  of `A`, so the overlap is measured on the shorter arm — length-invariant.)
+  mean `|A_i − B_i| / S < ε_overlap`.
 
 - **`φ ≥ φ_fold`** → arms diverge symmetrically → **mirror** → **half-scratch**.
   Cross-check: `B` reflected across the bisector of `(vA, vB)` matches `A`.
+  When timing is known, mirror also requires overlap (diverging + no overlap =
+  two separate gestures, not a continuous cursive motion).
 
-The **inner shape** is the §3 primitive classification of arm `A`, re-resampled
+### Timing and the scratch / half-scratch distinction
+
+The **pause** `δ` at the vertex tells us about intent:
+
+- **`δ > 5× median`** → braking pause → **scratch** (finger stopped and reversed).
+- **`δ < 5× median`** → continuous motion → **half-scratch** (cursive 'o').
+- **`:unknown`** (no timing data, synthetic tests) → fall back to geometry alone.
+
+When `pause-p = t` and arms diverge with no overlap, the pair is classified as
+**two separate gestures** (change of intent, not a retrace/mirror).
+
+### Backward absorption
+
+When a scratch is found at segments `(i, i+1)`, the rewrite also tries
+extending arm A backward to absorb segment `i-1`. If the combined arm still
+forms the same scratch/half-scratch, the previous segment is absorbed (it was
+split by a false geometric vertex, e.g. a corner's bend).
+
+### The inner shape
+
+The **inner shape** is the §4 primitive classification of arm `A`, re-resampled
 (arm A is only half a stroke) with the cusp neighbourhood trimmed off its tail.
-
-### 4.1 The circle special cases
-
-Retracing or mirroring a **circle** is degenerate, and the spec says so:
-
-- A scratch of a circle (circle, then the same circle backwards) overlaps itself —
-  it is *still just a circle*. The whole-stroke loop check (§1) catches it: a
-  loop drawn forwards then backwards still orbits (its signed sweep is ~0, so it
-  does **not** read as a circle; it falls to the vertex path and is read as a
-  `scratch` whose inner is a `circle`).
-
-- A "half-scratch of a circle" is defined by the spec not as another circle but
-  as a **chord through the circle** — the German Pluto glyph ⯖: a loop with a
-  stroke crossing it. Detection (§5): a `circle` whose stroke also contains a
-  straight **chord transversal** crossing the loop's interior. We emit
-  `circle-half-scratch` carrying the chord direction.
 
 ---
 
-## 5. The Pluto glyph (circle-half-scratch)
+## 6. The Pluto glyph (circle-half-scratch)
 
 A loop with a chord crossing its interior, drawn as one stroke. Detected on the
-**whole stroke**, before vertex splitting (an oval's closure point would
-otherwise masquerade as a cusp and shatter the loop into bogus segments).
+**whole stroke**, before vertex splitting.
 
 A Pluto is recognised by:
 
 1. enough total angular travel to contain a loop (`G_φ ≥ *circle-min-sweep*`);
-2. a genuine **chord transversal** — the longest straight run (`σ > 0.85` over
+2. a genuine **chord transversal** — the longest straight run (`σ > 0.88` over
    the run) whose **endpoints both lie on the loop boundary** (`r ≥ 0.6·r_mean`)
-   and which **dips into the interior** (`min r along the run < 0.5·r_mean`). A
-   scratch's cusp arm can never be a transversal: one of its ends sits at the
-   cusp, near the centre, not on the boundary;
+   and which **dips into the interior** (`min r along the run < 0.5·r_mean`);
 3. removing the chord leaves a real loop behind (`LOOP-ORBIT-P` on the remainder).
 
-This runs *before* the plain circle check: an off-centre chord does not pull the
-whole-stroke radius ratio below the loop threshold, so a Pluto would otherwise be
-swallowed by the circle check. When it fires we emit a single `half-scratch`
-whose inner is a `circle` and whose direction is the chord's.
+**Timing gate.** The Pluto check is **skipped** when `has-pauses` is true (§1):
+a LINE+CIRCLE compound has enough sweep and a straight enough LINE segment to
+fool the chord detector, but the 30× pause proves it's two separate gestures.
+
+This runs *before* the plain circle check. When it fires we emit a single
+`half-scratch` whose inner is a `circle` and whose direction is the chord's.
 
 ---
 
-## 6. Multitouch — pinch isolation (expand / shrink only)
+## 7. Multitouch — pinch isolation (expand / shrink only)
 
 Given `n` concurrent finger strokes, sample each at start and end. Let the
 centroid be `C(t) = (1/n) Σ pos_i(t)` and the radial vectors `r_i(t) = pos_i(t) − C(t)`.
@@ -264,7 +278,7 @@ each finger is a quarter-arc `corner` — the spec's model of "rotation". A swip
 
 ---
 
-## 7. Tap vs modifier — corrected
+## 8. Tap vs modifier — corrected
 
 A press has **two** stationary cases, separated by **duration** and
 **concurrency**, not by displacement alone:
@@ -282,7 +296,7 @@ timestamps, which the input layer records (`stroke-start`, `stroke-end`).
 
 ---
 
-## 8. Liveness — streaming, not just on-lift
+## 9. Liveness — streaming, not just on-lift
 
 The engine emits tokens only when fingers lift, so nothing can be dragged or
 scrolled live from the *discrete* channel. Liveness is a second, *provisional*
@@ -291,15 +305,15 @@ channel that runs during a stroke:
 - **drag** — once a single finger has moved past `dotₛ` and keeps moving, the
   input layer streams `(:drag finger dx dy x y)` every move. A swipe / scroll is
   a *live drag*, not a discrete `pan` token (there is none).
-- **live pinch** — with two fingers down, the §6 scale decomposition is run
+- **live pinch** — with two fingers down, the §7 scale decomposition is run
   *incrementally* and streamed as `(:pinch ρ cx cy)`, so zoom feels continuous.
 
-The discrete gesture language (§1–5) is unchanged; liveness is additive. On lift,
+The discrete gesture language (§1–6) is unchanged; liveness is additive. On lift,
 a stroke consumed as a live drag is suppressed from the discrete stream.
 
 ---
 
-## 9. Tuning constants (all in `src/stroke.lisp`)
+## 10. Tuning constants (all in `src/stroke.lisp`)
 
 | symbol                       | meaning                                     | default  |
 |------------------------------|---------------------------------------------|----------|
@@ -317,6 +331,9 @@ a stroke consumed as a live drag is suppressed from the discrete stream.
 | `*smooth-passes*`            | heavy-smoothing passes for turning math     | 3        |
 | `*pinch-min*`                | min scale displacement `R·|ρ−1|` (px)       | 26       |
 | `tap_max`                    | dot ↔ modifier duration (µs)               | 250000   |
+| (timing) compound threshold  | dt > 30× median → compound stroke           | 30×      |
+| (timing) scratch threshold   | dt > 5× median → braking pause             | 5×       |
+| (timing) vertex threshold    | dt > 10× median → timing vertex             | 10×      |
 
 Lengths are expressed against `S` (stroke scale) wherever a length is compared,
 so the same gesture small or large, fast or slow, classifies identically.

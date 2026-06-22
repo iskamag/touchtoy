@@ -119,7 +119,7 @@
     loop spreads its turning evenly (a circle is ~1, a flat oval's pointy tips
     push it to ~5); an arrow's vertex is a sharp SPIKE (~10+).  This is the
     shape-invariant way to tell a genuine (if eccentric) oval from a narrow V.")
-(defparameter *loop-max-straightness* 0.40d0
+(defparameter *loop-max-straightness* 0.45d0
    "max |start-end|/arc-length for a loop.  A closed curve (circle, oval, even a
     3/4 circle) starts and ends near the same point; an open V / arrow does not,
     so this is what keeps a wide arrow -- whose arms orbit enough and whose vertex
@@ -424,7 +424,7 @@
      (make-instance 'dot :points points))
     ((< (length points) *seg-min-pts*)
      (make-instance 'line :points points :direction (chord-direction points)))
-    ((circle-orbit-p points)
+     ((circle-orbit-p points (smooth-points points))
      (make-circle points))
      (t
       (let ((dir (chord-direction points)))
@@ -678,7 +678,7 @@
                (setf best-dt (nth j dts) best-v j)))
     best-v))
 
-(defun try-whole-stroke (pts pts-sharp scale dts dt-median has-pauses)
+(defun try-whole-stroke (pts pts-sharp has-pauses)
   "Attempt single-gesture classification. Returns a gesture list or NIL."
   ;; Circle scratch (double traversal): forwards+backwards circle.
   (multiple-value-bind (cs-ratio cs-gross cs-signed) (centroid-orbit pts)
@@ -711,64 +711,86 @@
       (return-from try-whole-stroke (list (make-circle pts)))))
   nil)
 
+(defun rewrite-segments (segs vertices dts dt-median scale)
+  "Classify segments as primitives, then apply scratch/half-scratch
+   rewrite rules to coalesce adjacent pairs.  Returns a gesture list."
+  (let* ((n (length segs))
+         (tokens (loop for i from 0 below n collect (classify-primitive (aref segs i))))
+         (merged (make-array n :initial-element nil)))
+    (loop for i from 0 below n
+          for j = (1+ i)
+          when (and (< j n) (not (aref merged i)) (not (aref merged j)))
+          do (let* ((a (aref segs i))
+                    (b (aref segs j))
+                    (v-idx (and (< i (length vertices)) (nth i vertices)))
+                    (pause-p (if (> dt-median 0)
+                                 (and v-idx (< v-idx (length dts))
+                                      (> (nth v-idx dts) (* 5 dt-median)))
+                                 :unknown))
+                    (kind (reversal-pair a b scale :pause-p pause-p)))
+               (when kind
+                 (let ((start i) (arm-a a))
+                   (when (and (> i 0) (not (aref merged (1- i))))
+                     (let* ((prev (aref segs (1- i)))
+                            (combined (append prev (rest arm-a)))
+                            (ext-kind (reversal-pair combined b scale :pause-p pause-p)))
+                       (when (eq ext-kind kind)
+                         (setf arm-a combined
+                               start (1- i)
+                               (aref merged start) :compound))))
+                   (let ((inner (classify-inner
+                                 (butlast arm-a (max 1 (floor (length arm-a) 8))))))
+                     (setf (nth start tokens)
+                           (if (eq kind :scratch)
+                               (make-instance 'scratch :points (append arm-a (rest b)) :inner inner)
+                               (make-instance 'half-scratch :points (append arm-a (rest b)) :inner inner
+                                              :direction (chord-direction (append arm-a (rest b))))))
+                     (setf (aref merged i) :compound
+                           (aref merged j) t))))))
+    (loop for i from 0 below n
+          unless (eq (aref merged i) t)
+          collect (nth i tokens))))
+
 (defun classify-segments (pts pts-sharp scale dts dt-median has-pauses)
   "Split stroke at vertices and classify each segment.
-   Primitives are classified first, then adjacent pairs are tested for
-   scratch/half-scratch rewrite rules (coalescing)."
-  (let ((vertices
-          (if has-pauses
-              (find-timing-vertices dts dt-median)
-              (let ((geo (find-vertices pts-sharp)))
-                (if (> dt-median 0)
-                    (loop for v in geo collect (refine-vertex v dts))
-                    geo)))))
+   For compound strokes (has-pauses), use the UNION of timing and
+   geometric vertices — timing pauses aren't always at the junction.
+   For single-gesture strokes, use geometric vertices only.
+   Backward elimination removes spurious vertices (fewest tokens wins)."
+  (let* ((geo (find-vertices pts-sharp))
+         (geo (if (> dt-median 0)
+                 (loop for v in geo collect (refine-vertex v dts))
+                 geo))
+         (timing (when has-pauses (find-timing-vertices dts dt-median)))
+         (vertices (if has-pauses
+                        (sort (remove-duplicates (append geo timing)) #'<)
+                        geo)))
     (when (null vertices)
       (return-from classify-segments (list (classify-primitive pts))))
-    (let* ((segs (coerce (split-at-vertices pts vertices) 'vector))
-           (n (length segs)))
-      ;; Pass 1: classify each segment as a primitive.
-      ;; Pass 2: scan left-to-right for adjacent pairs that form a
-      ;; scratch or half-scratch (rewrite rule).  When a pair is
-      ;; coalesced, the compound token replaces both, and we restart
-      ;; the scan so the new token can attend to its new neighbors.
-      (let ((tokens (loop for i from 0 below n collect (classify-primitive (aref segs i))))
-            (merged (make-array n :initial-element nil)))
-        (loop for i from 0 below n
-              for j = (1+ i)
-              when (and (< j n) (not (aref merged i)) (not (aref merged j)))
-              do (let* ((a (aref segs i))
-                        (b (aref segs j))
-                        (v-idx (and (< i (length vertices)) (nth i vertices)))
-                        (pause-p (if (> dt-median 0)
-                                     (and v-idx (< v-idx (length dts))
-                                          (> (nth v-idx dts) (* 5 dt-median)))
-                                     :unknown))
-                        (kind (reversal-pair a b scale :pause-p pause-p)))
-                   (when kind
-                     ;; Backward absorption: try extending arm A to absorb
-                     ;; the previous segment (same gesture, split by a false
-                     ;; geometric vertex like a corner's bend).
-                     (let ((start i) (arm-a a))
-                       (when (and (> i 0) (not (aref merged (1- i))))
-                         (let* ((prev (aref segs (1- i)))
-                                (combined (append prev (rest arm-a)))
-                                (ext-kind (reversal-pair combined b scale :pause-p pause-p)))
-                           (when (eq ext-kind kind)
-                             (setf arm-a combined
-                                   start (1- i)
-                                   (aref merged start) :compound))))
-                       (let ((inner (classify-inner
-                                     (butlast arm-a (max 1 (floor (length arm-a) 8))))))
-                         (setf (nth start tokens)
-                               (if (eq kind :scratch)
-                                   (make-instance 'scratch :points (append arm-a (rest b)) :inner inner)
-                                   (make-instance 'half-scratch :points (append arm-a (rest b)) :inner inner
-                                                  :direction (chord-direction (append arm-a (rest b))))))
-                         (setf (aref merged i) :compound
-                               (aref merged j) t))))))
-        (loop for i from 0 below n
-              unless (eq (aref merged i) t)
-              collect (nth i tokens))))))
+    (let ((result (rewrite-segments (coerce (split-at-vertices pts vertices) 'vector)
+                                     vertices dts dt-median scale)))
+      ;; Backward elimination: try removing each vertex one at a time.
+      ;; If removal reduces the token count, the vertex was spurious.
+      ;; Break ties by preferring splits where the first segment is
+      ;; more LINE-like (higher straightness = cleaner primitive).
+      (if (and (> (length vertices) 1) (> (length result) 1))
+          (let ((best result) (best-len (length result))
+                (best-score (if vertices
+                                (straightness (subseq pts 0 (1+ (first vertices))))
+                                0.0d0)))
+            (loop for i from 0 below (length vertices)
+                  for sub-v = (append (subseq vertices 0 i) (subseq vertices (1+ i)))
+                  for sub-segs = (coerce (split-at-vertices pts sub-v) 'vector)
+                  for sub-result = (rewrite-segments sub-segs sub-v dts dt-median scale)
+                  for sub-len = (length sub-result)
+                  for sub-score = (if sub-v
+                                      (straightness (subseq pts 0 (1+ (first sub-v))))
+                                      0.0d0)
+                  when (or (< sub-len best-len)
+                          (and (= sub-len best-len) (> sub-score best-score)))
+                  do (setf best sub-result best-len sub-len best-score sub-score))
+            best)
+          result))))
 
 (defun classify (stroke)
   "Classify a single stroke into a list of gesture objects."
@@ -783,7 +805,7 @@
       (return-from classify (list (classify-primitive pts))))
     (multiple-value-bind (dts dt-median has-pauses) (compute-timing pts)
       (let ((scale (stroke-scale pts)))
-        (or (try-whole-stroke pts pts-sharp scale dts dt-median has-pauses)
+        (or (try-whole-stroke pts pts-sharp has-pauses)
             (classify-segments pts pts-sharp scale dts dt-median has-pauses))))))
 
 ;;; ============================================================
