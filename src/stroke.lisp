@@ -29,7 +29,7 @@
   ((direction :initarg :direction :reader line-direction)))
 (defclass corner (gesture)
   ((direction   :initarg :direction   :reader corner-direction)
-   (orientation :initarg :orientation :reader corner-orientation :initform :cw)))
+   (orientation :initarg :orientation :reader corner-orientation :initform nil)))
 (defclass circle (gesture)
   ((orientation :initarg :orientation :reader circle-orientation)))
 (defclass scratch (gesture)
@@ -44,15 +44,10 @@
 (defclass shrink (gesture)
   ((count :initarg :count :reader shrink-count)
    (centroid :initarg :centroid :reader shrink-centroid)))
-(defclass pan (gesture)
-  ((count :initarg :count :reader pan-count)
-   (direction :initarg :direction :reader pan-direction)
-   (centroid :initarg :centroid :reader pan-centroid)))
-;; NOTE: there is deliberately no `twist` token.  A rotation on a flat surface
-;; is not a gesture a human hand performs naturally with two contacts; it is
-;; really a held modifier plus one or more corners.  The decomposition below
-;; still measures rotation, but only to *reject* an orbiting pinch, never to
-;; emit a token.  See docs/gesture-math.md 4.
+;; There are only two multitouch tokens (expand / shrink); a concurrent
+;; translate (a "swipe") is not a token at all -- it is just each finger drawing
+;; its own single-finger gesture at the same time, optionally against a held
+;; modifier.  See docs/gesture-math.md 4.
 (defclass modifier (gesture)
   ((position :initarg :position :reader modifier-position)))
 ;; An annotated tap, a dot that hit a canvas object. Produced by the apps,
@@ -73,7 +68,6 @@
 (defmethod gesture-kind ((g half-scratch)) :half-scratch)
 (defmethod gesture-kind ((g expand)) :expand)
 (defmethod gesture-kind ((g shrink)) :shrink)
-(defmethod gesture-kind ((g pan)) :pan)
 (defmethod gesture-kind ((g modifier)) :modifier)
 (defmethod gesture-kind ((g tap-object)) :tap-object)
 
@@ -82,7 +76,6 @@
 (defmethod gesture-direction ((g corner)) (corner-direction g))
 (defmethod gesture-direction ((g circle)) (circle-orientation g))
 (defmethod gesture-direction ((g half-scratch)) (half-scratch-direction g))
-(defmethod gesture-direction ((g pan)) (pan-direction g))
 (defmethod gesture-direction ((g gesture)) nil)
 
 (defgeneric gesture-from (g))
@@ -113,12 +106,24 @@
 (defparameter *resample-n*         64)
 (defparameter *dot-max-diag*       38.0d0)
 (defparameter *dot-max-length*     90.0d0)
-(defparameter *line-straightness*  0.88d0)   ; |chord|/len above this => line
-(defparameter *corner-lo-turning*  (* 0.30d0 pi))
-(defparameter *corner-hi-turning*  (* 0.85d0 pi))
-(defparameter *corner-monotone*    0.62d0)   ; |Theta|/G -- arc, not an S
-(defparameter *circle-min-turning* (* 1.25d0 pi))
-(defparameter *circle-monotone*    0.58d0)
+;; A loop of ANY shape (circle, oval, blob) is a `circle` token.  It is detected
+;; by orbit, not by tangent turning: see CENTROID-ORBIT below.
+(defparameter *circle-min-sweep*      (* 1.4d0 pi)  ; min gross angular travel round centroid
+   "Minimum total angular sweep (about the centroid) for a loop.  ~1.4pi keeps a
+    3/4 circle / 250-degree doodle in and keeps a half-circle (pi) out.")
+(defparameter *circle-min-radius-ratio* 0.25d0
+   "min radius / mean radius about the centroid.  A loop hugs its centre
+    (ratio bounded away from 0); a line/corner crosses its centroid (->0).")
+(defparameter *circle-max-cusp*     (* 0.75d0 pi)
+   "max windowed turning allowed inside a loop.  This is what tells a real
+    (possibly jittery) oval from a scratch: a scratch's turnaround cusp is a
+    near-180-degree reversal (~pi) whether or not its bowed arms happen to form
+    a lens that orbits, while a drawn oval's closure kink stays well under this.")
+(defparameter *loop-max-straightness* 0.45d0
+   "max |start-end|/arc-length for a loop.  A closed curve (circle, oval, even a
+    3/4 circle) starts and ends near the same point; an open V / arrow does not,
+    so this is what keeps a wide arrow -- whose arms orbit enough and whose vertex
+    turn is mild -- out of the circle bucket.")
 (defparameter *vertex-turning*     (* 0.30d0 pi))  ; theta_vertex : min cusp turn
 (defparameter *vertex-peak-ratio*  1.9d0)     ; cusp must beat 1.9x mean windowed turn
 (defparameter *vertex-window-frac* 1/12)      ; w = N/12
@@ -214,6 +219,12 @@
 (defun chord-direction (points)
   (snap8 (vector-angle (first points) (car (last points)))))
 
+(defun cardinal-direction-p (dir)
+  "The four cardinal compass directions (a `line`); the four diagonals are a
+   `corner`.  This is the line/corner split (spec: Line=4 cardinals,
+   Quarter-circle=4 diagonals)."
+  (member dir '(:n :e :s :w)))
+
 ;;; ============================================================
 ;;; Resampling & smoothing
 ;;; ============================================================
@@ -293,31 +304,112 @@
       ;; just resample to restore resolution for the turning math, one light pass.
       (classify-primitive (smooth-points (resample-list arm 40)))))
 
+;;; --- Loop detection by orbit (replaces tangent-turning circle test) ---------
+;;;
+;;; The old test summed wrapped TANGENT deltas (|Theta| >= 1.25pi, monotone) and
+;;; so implicitly demanded a round, smoothly-closed loop: an oval split at its
+;;; closure point, or a jittery loop whose gross turning the monotone ratio
+;;; collapsed, read as a corner or a scratch.  Real touchpad circles are ovals,
+;;; they don't close, and they are messy.
+;;;
+;;; Instead we ask the shape-invariant question: does the path ORBIT its
+;;; centroid?  For each sample take phi_i = angle about the centroid and accumulate
+;;; the gross sweep sum|wrap(phi_{i+1}-phi_i)|, plus the min/mean radius ratio.
+;;; A loop of ANY shape (circle, ellipse, blob, even one drawn backwards then
+;;; forwards) keeps a bounded ratio and sweeps ~2pi (or 4pi for a retrace); a
+;;; line/corner/arc crosses its centroid (ratio -> 0) or sweeps < pi.  Both
+;;; quantities are coarse and position-based, so a few px of jitter barely move
+;;; them.
+
+(defun centroid-orbit (points)
+  "Three values: RATIO = min-radius/mean-radius about the centroid, GROSS = total
+   absolute angular travel round the centroid, SIGNED = net angular travel (sign
+   = orientation)."
+  (let ((v (coerce points 'vector)) (n (length points)))
+    (if (< n 3)
+        (values 0.0d0 0.0d0 0.0d0)
+        (multiple-value-bind (cx cy) (centroid points)
+          (let ((rmin most-positive-double-float) (rsum 0.0d0)
+                (prev nil) (gross 0.0d0) (signed 0.0d0))
+            (dotimes (i n)
+              (let* ((p (aref v i))
+                     (dx (- (point-x p) cx)) (dy (- (point-y p) cy))
+                     (r (sqrt (+ (* dx dx) (* dy dy))))
+                     (phi (atan dy dx)))
+                (setf rmin (min rmin r) rsum (+ rsum r))
+                (when prev
+                  (let ((d (wrap-angle (- phi prev))))
+                    (incf signed d) (incf gross (abs d))))
+                (setf prev phi)))
+            (let ((rmean (/ rsum n)))
+              (values (if (> rmean 1d-9) (/ rmin rmean) 0.0d0) gross signed)))))))
+
+(defun loop-orbit-p (points)
+  "Does POINTS orbit its centroid once around, as a CLOSED curve?  Three things:
+     * RATIO bounded away from 0 (the path hugs, not crosses, its centre);
+     * the SIGNED sweep clears ~1.4pi (drawn once one way -- a bowed scratch's
+       out-and-back arms cancel to ~0 even when their gross travel is ~2pi);
+     * CLOSURE: |start-end|/arc-length is small (a loop begins and ends near the
+       same point; an open V / arrow does not, however wide its opening)."
+  (multiple-value-bind (ratio gross signed) (centroid-orbit points)
+    (declare (ignore gross))
+    (and (>= ratio *circle-min-radius-ratio*)
+         (>= (abs signed) *circle-min-sweep*)
+         (< (straightness points) *loop-max-straightness*))))
+
+(defun circle-orbit-p (points)
+  "Does POINTS describe a closed loop (circle / oval / blob) of any shape,
+   drawn once around?  LOOP-ORBIT-P (it orbits once) AND no sharp CUSP anywhere
+   (max windowed turn below the cusp limit).  The cusp test is what tells a real
+   (possibly jittery) oval from a scratch: a scratch's turnaround is a
+   near-pi reversal whether or not its bowed arms happen to form a lens that
+   orbits.  (The Pluto detector uses LOOP-ORBIT-P directly on its remainder --
+   its chord transversal has already ruled out a scratch, so the cusp gate would
+   only reject the loop for the harmless kink where the chord was cut out.)"
+  (and (loop-orbit-p points)
+       (< (max-windowed-turn points) *circle-max-cusp*)))
+
+(defun max-windowed-turn (points)
+  "Largest |windowed turning| over the stroke.  A scratch's cusp concentrates a
+   near-pi reversal in one window; a smooth loop spreads its turning evenly."
+  (let ((tau (windowed-turning (smooth-points points))))
+    (if (plusp (length tau))
+        (loop for x across tau maximize (abs x))
+        0.0d0)))
+
+(defun make-circle (points)
+  (multiple-value-bind (ratio gross signed) (centroid-orbit points)
+    (declare (ignore ratio gross))
+    (make-instance 'circle :points points
+                   :orientation (if (plusp signed) :ccw :cw))))
+
 (defun classify-primitive (points)
-  "Classify ONE segment with no internal vertex into a primitive gesture."
+  "Classify ONE segment with no internal vertex into a primitive gesture.
+
+   Only three outcomes: dot, circle (any closed loop, by orbit), or a
+   direction-snapped line/corner.  Per the spec the 8 compass directions are
+   SPLIT across two tokens -- the 4 cardinals are a `line`, the 4 diagonals are
+   a `corner` (a straight diagonal drag is a corner, as is a quarter-circle arc;
+   a quarter-arc's chord is always diagonal)."
   (when (< (length points) *seg-min-pts*)
     (return-from classify-primitive
       (make-instance 'line :points points :direction (chord-direction points))))
-  (let* ((theta (signed-total-turning points))
-         (gross (gross-turning points))
-         (mono  (if (> gross 1d-6) (/ (abs theta) gross) 1.0d0)))
-    (cond
-      ((dot-p points)
-       (make-instance 'dot :points points))
-      ;; Turning-based shapes first: a quarter circle's chord is ~0.90 of its
-      ;; arc length, which would otherwise trip the straightness/line test.
-      ((and (<= *corner-lo-turning* (abs theta) *corner-hi-turning*)
-            (> mono *corner-monotone*))
-       (make-instance 'corner :points points
-                      :direction (chord-direction points)
-                      :orientation (if (plusp theta) :ccw :cw)))
-      ((and (>= (abs theta) *circle-min-turning*) (> mono *circle-monotone*))
-       (make-instance 'circle :points points
-                      :orientation (if (plusp theta) :ccw :cw)))
-      ((> (straightness points) *line-straightness*)
-       (make-instance 'line :points points :direction (chord-direction points)))
-      (t
-       (make-instance 'line :points points :direction (chord-direction points))))))
+  (cond
+    ((dot-p points)
+     (make-instance 'dot :points points))
+    ((circle-orbit-p points)
+     (make-circle points))
+    (t
+     (let ((dir (chord-direction points)))
+       (if (cardinal-direction-p dir)
+           (make-instance 'line :points points :direction dir)
+           (let ((theta (signed-total-turning points)))
+             ;; orientation is meaningful only when the corner actually curves
+             ;; (a quarter-arc); a straight diagonal has none.
+             (make-instance 'corner :points points :direction dir
+                            :orientation (if (> (abs theta) (* 0.25d0 pi))
+                                             (if (plusp theta) :ccw :cw)
+                                             nil))))))))
 
 ;;; ============================================================
 ;;; 2  Vertex detection: split a stroke into segments
@@ -444,6 +536,63 @@
        :half-scratch)
       (t nil))))
 
+(defun find-chord-transversal (v cx cy rmean)
+  "The longest STRAIGHT run through the disk: both endpoints on the loop
+   boundary (radius >= 0.6 rmean) and the run dips near the centre
+   (min radius < 0.3 rmean).  A Pluto chord is exactly this; a scratch's arm is
+   not -- it has one end at the cusp, near the centre, so it can never span the
+   disk with both ends on the boundary.  Returns (list start end run) or NIL."
+  (let* ((n (length v))
+         (c (make-point :x cx :y cy))
+         (best nil))
+    (flet ((rad (k) (distance (aref v k) c)))
+      (dotimes (i n)
+        (loop for j from (+ i 4) below n
+              when (and (>= (rad i) (* 0.6d0 rmean))
+                        (>= (rad j) (* 0.6d0 rmean)))
+              do (let* ((run (loop for k from i to j collect (aref v k)))
+                        (rmin (loop for k from i to j minimize (rad k))))
+                   (when (and (> (straightness run) 0.85d0)
+                              (< rmin (* 0.5d0 rmean)))
+                     (when (or (null best)
+                               (> (- j i) (- (second best) (first best))))
+                       (setf best (list i j run)))))))
+      best)))
+
+(defun circle-half-scratch-p (points)
+  "Pluto ⯖ -- the half-scratch of a circle: a loop with a single chord crossing
+   its interior (the German Pluto glyph).  Detected on the WHOLE stroke, before
+   vertex splitting: an oval drawn as one stroke has a near-cusp where the pen
+   meets/lifts, and that bogus vertex would fragment the loop if we tried to
+   pair segments.
+
+   Recognition:
+     1. the path has enough total angular travel to contain a loop
+        (gross sweep >= circle-min) -- a cheap filter to skip lines/corners;
+     2. it contains a genuine CHORD TRANSVERSAL -- a straight run entering and
+        leaving the disk on the boundary, through the interior (which a scratch's
+        cusp arm can never be: its cusp end sits near the centre, not on the
+        boundary); then
+     3. removing the chord leaves a real loop behind (loop-orbit-p).
+   No ratio gate: an off-centre chord on a Pluto does not pull the min/mean
+   radius below the loop threshold, so the Pluto check must run before the plain
+   circle check (see CLASSIFY) and stand on the transversal alone.
+   Returns (values chord-direction loop-points) or NIL."
+  (multiple-value-bind (ratio gross signed) (centroid-orbit points)
+    (declare (ignore ratio signed))
+    (when (>= gross *circle-min-sweep*)
+      (multiple-value-bind (cx cy) (centroid points)
+        (let* ((v (coerce points 'vector)) (n (length v))
+               (c (make-point :x cx :y cy))
+               (rmean (/ (loop for p across v sum (distance p c)) n))
+               (chord (find-chord-transversal v cx cy rmean)))
+          (when chord
+            (let* ((i (first chord)) (j (second chord))
+                   (rem (append (loop for k below i collect (aref v k))
+                                (loop for k from (1+ j) below n collect (aref v k)))))
+              (when (loop-orbit-p rem)
+                (values (chord-direction (third chord)) rem)))))))))
+
 ;;; ============================================================
 ;;; Main single-stroke classifier
 ;;; ============================================================
@@ -461,11 +610,26 @@
       (return-from classify (list (classify-primitive pts))))
     (when (dot-p pts)
       (return-from classify (list (make-instance 'dot :points pts))))
+    ;; The half-scratch of a circle (Pluto ⯖): a loop with a chord through it.
+    ;; Runs BEFORE the plain circle check: an off-centre chord does not pull the
+    ;; whole-stroke radius ratio below the loop threshold, so a Pluto would
+    ;; otherwise be swallowed by the circle check.  Both are whole-stroke (an
+    ;; oval's closure point would masquerade as a cusp and shatter the loop).
+    (multiple-value-bind (chord-dir loop-pts) (circle-half-scratch-p pts)
+      (when chord-dir
+        (return-from classify
+          (list (make-instance 'half-scratch :points pts
+                               :inner (make-circle loop-pts) :direction chord-dir)))))
+    ;; A whole-stroke loop (circle, oval, blob) is caught here, BEFORE vertex
+    ;; detection: an oval's closure point would otherwise masquerade as a cusp
+    ;; and split a single loop into bogus segments.
+    (when (circle-orbit-p pts)
+      (return-from classify (list (make-circle pts))))
     (let ((vertices (find-vertices pts-sharp)))
       (when (null vertices)
         (return-from classify (list (classify-primitive pts))))
       ;; compound: pair adjacent segments into scratch / half-scratch, else
-      ;; emit each segment as its own primitive (multiple glyphs per stroke).
+      ;; emit each segment as its own primitive (several glyphs per stroke).
       (let* ((segs (coerce (split-at-vertices pts vertices) 'vector))
              (n (length segs))
              (i 0) (out nil))
@@ -475,21 +639,21 @@
                  (kind (and b (reversal-pair a b scale))))
             (cond
               (kind
-               ;; Read the inner shape from arm A with the cusp neighbourhood
-               ;; trimmed off: heavy smoothing bleeds the return arc across the
-               ;; sharp reversal into A's tail, which would otherwise inflate
-               ;; its curvature and turn a corner-scratch's inner into a line.
-               (let ((inner (classify-inner
-                             (butlast a (max 1 (floor (length a) 8))))))
-                 (push (if (eq kind :scratch)
-                           (make-instance 'scratch :points (append a (rest b)) :inner inner)
-                           (make-instance 'half-scratch :points (append a (rest b)) :inner inner
-                                          :direction (chord-direction (append a (rest b)))))
-                       out)
-                 (incf i 2)))
+                ;; Read the inner shape from arm A with the cusp neighbourhood
+                ;; trimmed off: heavy smoothing bleeds the return arc across the
+                ;; sharp reversal into A's tail, which would otherwise inflate
+                ;; its curvature and turn a corner-scratch's inner into a line.
+                (let ((inner (classify-inner
+                              (butlast a (max 1 (floor (length a) 8))))))
+                  (push (if (eq kind :scratch)
+                            (make-instance 'scratch :points (append a (rest b)) :inner inner)
+                            (make-instance 'half-scratch :points (append a (rest b)) :inner inner
+                                           :direction (chord-direction (append a (rest b)))))
+                        out)
+                  (incf i 2)))
               (t
-               (push (classify-primitive a) out)
-               (incf i)))))
+                (push (classify-primitive a) out)
+                (incf i)))))
         (nreverse out)))))
 
 ;;; ============================================================
@@ -502,11 +666,10 @@
     (if (null pts) 0.0d0 (loop for p in pts maximize (distance p0 p)))))
 
 ;;; ============================================================
-;;; 4  Multitouch: translate / scale / rotate decomposition
+;;; 4  Multitouch: pinch isolation (expand / shrink only)
 ;;; ============================================================
 
 (defparameter *pinch-min*  26.0d0 "min scale displacement R·|ρ-1| (px)")
-(defparameter *pan-min*    40.0d0 "min centroid translation (px)")
 
 (defun centroid (points)
   (let ((n (length points)))
@@ -523,8 +686,12 @@
            n))))
 
 (defun decompose-multitouch (starts ends)
-  "Return (values translate scale-disp rotate-arc rho phi cx0 cy0 dx dy).
-   STARTS / ENDS are lists of points, one per finger."
+  "Return (values translate scale-disp rho cx cy dx dy).
+   STARTS / ENDS are lists of points, one per finger.  Only the two quantities
+   that matter for a pinch live here: how far the hand translated, and how much
+   the mean finger radius changed.  There is no rotation component -- a twist is
+   not a token, and (radius being constant under rotation) it can never look like
+   a pinch anyway, so measuring it would be dead weight."
   (multiple-value-bind (cx0 cy0) (centroid starts)
     (multiple-value-bind (cx1 cy1) (centroid ends)
       (let* ((r0 (mean-radius starts cx0 cy0))
@@ -532,41 +699,30 @@
              (rho (if (> r0 1d-6) (/ r1 r0) 1.0d0))
              (dx (- cx1 cx0)) (dy (- cy1 cy0))
              (translate (sqrt (+ (* dx dx) (* dy dy))))
-             (scale-disp (* r0 (abs (- rho 1.0d0))))
-             ;; mean signed angular change of each finger about the centroid
-             (phi (/ (loop for s in starts for e in ends
-                           sum (wrap-angle (- (atan (- (point-y e) cy1) (- (point-x e) cx1))
-                                              (atan (- (point-y s) cy0) (- (point-x s) cx0)))))
-                     (max 1 (length starts))))
-             (rotate-arc (* r0 (abs phi))))
-        (values translate scale-disp rotate-arc rho phi cx0 cy0 dx dy)))))
+             (scale-disp (* r0 (abs (- rho 1.0d0)))))
+        (values translate scale-disp rho cx0 cy0 dx dy)))))
 
 (defun classify-multitouch (strokes)
-  "Classify N concurrent moving strokes as one multitouch token, or NIL."
+  "Classify N concurrent moving strokes as a single expand/shrink, or NIL.
+
+   There is no `pan`/`twist` token: a multitouch swipe is just each finger
+   drawing its own line (concurrent single-finger gestures), and a held-finger
+   orbit is a modifier plus corners.  When this returns NIL the caller
+   (input.lisp:EMIT-NOW) classifies every moving finger on its own, which is the
+   spec's model of multitouch.  A pinch must therefore be the one thing this
+   function claims it is: radial spread/convergence that BEATS translation."
   (let ((moving (remove-if #'stroke-is-modifier-p strokes)))
     (when (< (length moving) 2) (return-from classify-multitouch nil))
     (let ((starts (mapcar (lambda (s) (first (stroke-points s))) moving))
           (ends   (mapcar (lambda (s) (car (last (stroke-points s)))) moving)))
-      (multiple-value-bind (translate scale-disp rotate-arc rho phi cx cy dx dy)
+      (multiple-value-bind (translate scale-disp rho cx cy dx dy)
           (decompose-multitouch starts ends)
-        (declare (ignore phi))
+        (declare (ignore dx dy))
         (let ((n (length moving)) (c (list cx cy)))
-          (cond
-            ;; scale dominant, and must beat both translation AND rotation, so an
-            ;; orbiting or swiping pair cannot masquerade as a pinch.
-            ((and (>= scale-disp *pinch-min*)
-                  (> scale-disp translate) (> scale-disp rotate-arc))
-             (list (if (> rho 1.0d0)
-                       (make-instance 'expand :count n :points starts :centroid c)
-                       (make-instance 'shrink :count n :points starts :centroid c))))
-            ;; translation dominant: a multitouch swipe / scroll
-            ((and (>= translate *pan-min*)
-                  (>= translate scale-disp) (>= translate rotate-arc))
-             (list (make-instance 'pan :count n :points starts :centroid c
-                                  :direction (snap8 (atan dy dx)))))
-            ;; rotation dominant: NOT a token (see note above). Let the caller
-            ;; handle the strokes individually (modifier + corners).
-            (t nil)))))))
+          (when (and (>= scale-disp *pinch-min*) (> scale-disp translate))
+            (list (if (> rho 1.0d0)
+                      (make-instance 'expand :count n :points starts :centroid c)
+                      (make-instance 'shrink :count n :points starts :centroid c)))))))))
 
 ;;; ============================================================
 ;;; 5  Tap vs modifier

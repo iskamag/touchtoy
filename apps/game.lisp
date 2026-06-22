@@ -228,8 +228,6 @@
                  (setf (energy app) (min *max-energy* (+ (energy app) 3))
                        (surge-ready app) (+ (now-ms app) 5000))
                  (show-banner app '(120 230 240) 500)))
-      (:pan (incf (book-scroll app)
-                  (if (member (gesture-direction g) '(:w :nw :sw)) -60d0 60d0)))
       (:modifier (when (eq (zone-of app (first (modifier-position g))
                                     (second (modifier-position g))) :bottom-left)
                    (setf (guard-until app) (+ (now-ms app) 1500))

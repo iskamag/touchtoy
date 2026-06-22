@@ -15,7 +15,6 @@
    #:half-scratch #:half-scratch-inner #:half-scratch-direction
    #:expand #:expand-count #:expand-centroid
    #:shrink #:shrink-count #:shrink-centroid
-   #:pan #:pan-count #:pan-direction #:pan-centroid
    #:modifier #:modifier-position
    #:tap-object #:tap-object-target
    ;; Gesture protocol

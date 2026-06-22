@@ -47,8 +47,6 @@
   (format nil "EXPAND ~A" (expand-count g)))
 (defmethod gesture->string ((g shrink))
   (format nil "SHRINK ~A" (shrink-count g)))
-(defmethod gesture->string ((g pan))
-  (format nil "PAN ~A x~A" (pan-direction g) (pan-count g)))
 (defmethod gesture->string ((g modifier))
   (format nil "MODIFIER ~A" (modifier-position g)))
 (defmethod gesture->string ((g tap-object))
