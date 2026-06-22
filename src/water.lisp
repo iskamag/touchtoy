@@ -57,10 +57,10 @@ so noise from finger jitter doesn't make the surface scintillate."
           when (and (<= 0 y (1- h)))
             do (loop for dx of-type fixnum from (- radius) to radius
                      for x of-type fixnum = (+ cx dx)
-                     for dist² of-type single-float =
+                     for dist2 of-type single-float =
                        (coerce (+ (* dx dx) (* dy dy)) 'single-float)
-                     for weight of-type single-float =
-                       (exp (- (/ dist² 2.5s0)))
+                      for weight of-type single-float =
+                        (exp (- (/ dist2 2.5s0)))
                      when (and (<= 0 x (1- w)))
                        do (incf (aref cur (the fixnum (+ x (the fixnum (* y w)))))
                                 (the single-float (* val weight)))))))

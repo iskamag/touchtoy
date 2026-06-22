@@ -10,24 +10,6 @@
 (defparameter *current-context* :global)
 
 ;;; ============================================================
-;;; Gesture-type dispatch — works with CLOS gesture objects
-;;; and the legacy (:tap-object . obj) dotted-pair convention.
-;;; ============================================================
-
-(defun gesture-type (g)
-  "Return the keyword tag for a gesture token.
-   CLOS objects return their gesture-kind; dotted pairs return their car."
-  (cond ((typep g 'gesture) (gesture-kind g))
-        ((and (consp g) (keywordp (car g))) (car g))
-        (t g)))
-
-(defun gesture-direction-token (g)
-  "Extract direction from a gesture token (CLOS object or list)."
-  (cond ((typep g 'gesture) (gesture-direction g))
-        ((consp g) (cadr g))
-        (t nil)))
-
-;;; ============================================================
 ;;; Rule registration
 ;;; ============================================================
 
@@ -74,9 +56,9 @@
 
 (defun item-matches-p (parsed gesture)
   (ecase (first parsed)
-    (:exact      (eq (gesture-type gesture) (second parsed)))
+    (:exact      (eq (gesture-kind gesture) (second parsed)))
     (:bind       t)
-    (:typed-bind (eq (gesture-type gesture) (third parsed)))))
+    (:typed-bind (eq (gesture-kind gesture) (third parsed)))))
 
 (defun match-pattern (pattern gestures)
   (if (> (length pattern) (length gestures))
@@ -137,6 +119,18 @@
     (when (> (length *buffer*) *buffer-max*)
       (setf *buffer* (subseq *buffer* (- (length *buffer*) *buffer-max*))))
     (%drain-buffer ctx)))
+
+(defun flush-buffer (&optional context)
+  "Resolve the buffer NOW, ignoring the extend-hold.  Called on a chord timeout
+   so a complete-but-extendable sigil (e.g. a lone :line that could still grow
+   into :line :line) fires instead of waiting forever.  Fires the best current
+   match, then clears, abandoning any unmatched remainder as a fizzle."
+  (let ((ctx (or context *current-context*)))
+    (when *buffer*
+      (multiple-value-bind (rule matched) (find-matching-rule ctx)
+        (when rule (apply (rule-action rule) matched)))
+      (reset-buffer)
+      t)))
 
 (defun feed-gestures (gestures &optional context)
   (let ((ctx (or context *current-context*)))

@@ -47,13 +47,12 @@
   (format nil "EXPAND ~A" (expand-count g)))
 (defmethod gesture->string ((g shrink))
   (format nil "SHRINK ~A" (shrink-count g)))
+(defmethod gesture->string ((g pan))
+  (format nil "PAN ~A x~A" (pan-direction g) (pan-count g)))
 (defmethod gesture->string ((g modifier))
   (format nil "MODIFIER ~A" (modifier-position g)))
-;; Legacy dotted-pair (:tap-object . obj) from canvas annotation
-(defmethod gesture->string ((g cons))
-  (if (not (listp (cdr g)))
-      (format nil "TAP-OBJECT ~A" (tt-object-name (cdr g)))
-      (princ-to-string g)))
+(defmethod gesture->string ((g tap-object))
+  (format nil "TAP-OBJECT ~A" (tt-object-name (tap-object-target g))))
 (defmethod gesture->string ((g t))
   (princ-to-string g))
 

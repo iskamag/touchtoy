@@ -14,4 +14,5 @@
    (:file "src/water")
    (:file "apps/monitor")
    (:file "apps/canvas")
-   (:file "apps/touchpad")))
+   (:file "apps/touchpad")
+   (:file "apps/game")))

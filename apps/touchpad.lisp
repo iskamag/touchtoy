@@ -187,7 +187,7 @@
                                      (invert-y nil))
   (let ((path (resolve-device device))
         (app (make-instance 'touchpad-monitor)))
-    (format t "~&touchtoy: using ~A~@[ (EXCLUSIVE GRAB — touchpad won't move the cursor while the app runs)~]~%"
+    (format t "~&touchtoy: using ~A~@[ (EXCLUSIVE GRAB; touchpad won't move the cursor while the app runs)~]~%"
             path grab)
     (set-context :touchpad)
     (install-monitor-rules)
@@ -255,8 +255,8 @@
 
 (defmethod touchpad-emit ((app touchpad-canvas) gestures)
   (dolist (g gestures)
-    (when (and (consp g) (eq (car g) :tap-object))
-      (setf (selected app) (cdr g))))
+    (when (typep g 'tap-object)
+      (setf (selected app) (tap-object-target g))))
   (format t "~&gestures: (~{~A~^ ~})   buffer: (~{~A~^ ~})~%"
           (mapcar #'gesture->string gestures)
           (mapcar #'gesture->string *buffer*))
@@ -265,7 +265,7 @@
 (defun install-touchpad-canvas-rules (app)
   (clear-rules :touchpad)
   (labels ((do-swap (ga gb)
-            (let ((oa (cdr ga)) (ob (cdr gb)))
+            (let ((oa (tap-object-target ga)) (ob (tap-object-target gb)))
               (rotatef (tt-object-x oa) (tt-object-x ob))
               (rotatef (tt-object-y oa) (tt-object-y ob))
               (setf (selected app) nil)
@@ -284,7 +284,7 @@
       (declare (ignore gs))
       (do-swap ga gb)))
   (defrule move :touchpad ((o :tap-object) (l :line)) (go gl)
-    (let* ((obj (cdr go)) (dir (gesture-direction gl)))
+    (let* ((obj (tap-object-target go)) (dir (gesture-direction gl)))
       (multiple-value-bind (dx dy) (move-direction-offset dir)
         (incf (tt-object-x obj) dx)
         (incf (tt-object-y obj) dy))
@@ -303,7 +303,7 @@
                                     (invert-y nil))
   (let ((path (resolve-device device))
         (app (make-instance 'touchpad-canvas :width width :height height)))
-    (format t "~&touchtoy: using ~A~@[ (EXCLUSIVE GRAB — touchpad won't move the cursor while the app runs)~]~%"
+    (format t "~&touchtoy: using ~A~@[ (EXCLUSIVE GRAB; touchpad won't move the cursor while the app runs)~]~%"
             path grab)
     (set-context :touchpad)
     (install-touchpad-canvas-rules app)
@@ -319,12 +319,12 @@
                   (lambda (raw-list)
                     (let ((annotated
                             (loop for g in raw-list
-                                  collect (if (typep g 'dot)
-                                              (let* ((pts (gesture-points g))
-                                                     (p (and pts (first pts)))
-                                                     (hit (and p (object-at app (point-x p) (point-y p)))))
-                                                (if hit (cons :tap-object hit) g))
-                                              g))))
+                                   collect (if (typep g 'dot)
+                                               (let* ((pts (gesture-points g))
+                                                      (p (and pts (first pts)))
+                                                      (hit (and p (object-at app (point-x p) (point-y p)))))
+                                                 (if hit (make-instance 'tap-object :points pts :target hit) g))
+                                               g))))
                       (touchpad-emit app annotated)
                       (feed-gestures annotated :touchpad)))))
           (let* ((water (and use-water (make-water-surface :dest-w width :dest-h height)))
