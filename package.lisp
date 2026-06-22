@@ -39,7 +39,8 @@
    #:active-strokes #:history #:last-gesture
    #:handle-down #:handle-move #:handle-up #:maybe-emit #:emit-now
    ;; Apps
-   #:start-monitor #:start-canvas
+    #:start-monitor #:capture #:capture-touchpad #:replay
+    #:start-canvas
    #:start-touchpad-monitor #:start-touchpad-canvas
    #:start-game #:start-touchpad-game
    #:find-touchpad #:open-device #:close-device

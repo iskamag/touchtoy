@@ -36,6 +36,8 @@
      ;; a real quarter-circle arc => corner (its chord is diagonal)
      :corner   (arc cx cy r 0d0 (* 0.5d0 pi) 50)
      :circle      (arc cx cy r 0d0 (* 2d0 pi) 70)
+     :circle-scratch (let ((a (arc cx cy r 0d0 (* 2d0 pi) 40)))
+                        (append a (reverse (butlast a))))
      :3/4-circle  (arc cx cy r 0d0 (* 1.5d0 pi) 70)
      :half-circle (arc cx cy r 0d0 pi 70)
      ;; ovals of increasing eccentricity -- a loop of ANY shape is a `circle`
@@ -103,6 +105,15 @@
                                 :finger 0 :start 0 :end 1)))
              'dot)))
 
+(test stationary-tap-is-dot
+  ;; a tap with NO movement (path-length ~0) must still be a dot, not default to
+  ;; a line.  The bug: a zero-length stroke resamples to the original few points,
+  ;; which then fall below *seg-min-pts* and hit the line fallback before DOT-P.
+  (is (typep (car (classify
+                   (make-stroke :points (list (pt 300 300 0) (pt 300 300 50000) (pt 300 300 100000))
+                                :finger 0 :start 0 :end 100000)))
+             'dot)))
+
 (test line-cardinal
   ;; a `line` is one of the 4 cardinals ONLY (not 8-way)
   (is (eql 'line (first-type :line-e)))
@@ -145,12 +156,36 @@
   (is (typep (scratch-inner (car (classify-clean :scratch-line))) 'line))
   (is (typep (scratch-inner (car (classify-clean :scratch-corner))) 'corner)))
 
+(test circle-scratch-is-circle
+  ;; a circle drawn forwards then backwards (a "scratch of a circle") overlaps
+  ;; itself and is, per pre-spec.txt, still just a circle -- not a scratch-of-
+  ;; circle and not two circles.  Its signed sweep cancels to ~0, so this guards
+  ;; the double-traversal (gross-sweep) check in CLASSIFY.
+  (let ((a (arc 300d0 300d0 110d0 0d0 (* 2d0 pi) 40)))
+    (is (eql 'circle (first-type :circle-scratch)))
+    (is (typep (car (classify (make-stroke
+                               :points (append a (reverse (butlast a)))
+                               :finger 0 :start 0 :end 1000000)))
+              'circle))))
+
 (test half-scratch                       ; kind is robust under jitter
   (is (eql 'half-scratch (first-type :hs-line)))
   (is (eql 'half-scratch (first-type :hs-corner))))
 
 (test half-scratch-inner                 ; Aries inner is a corner
   (is (typep (half-scratch-inner (car (classify-clean :hs-corner))) 'corner)))
+
+(test checkmark-is-half-scratch
+  ;; a checkmark (steep down-stroke, shallow up-stroke) is a line half-scratch,
+  ;; NOT a scratch.  Its opening (~45-70 deg) is well above the fold angle, so a
+  ;; too-high fold angle is the bug this guards against.
+  (let ((pts (append (loop for i from 0 to 20 for u = (/ i 20)
+                           collect (pt (- 300 (* u 5)) (+ 220 (* u 80))))   ; down to (300,300)
+                     (loop for i from 1 to 24 for u = (/ i 24)
+                           collect (pt (+ 300 (* u 150)) (- 300 (* u 90))))))) ; up-right
+    (is (eql :half-scratch
+             (gesture-kind (car (classify
+                                 (make-stroke :points pts :finger 0 :start 0 :end 1000000))))))))
 
 ;;; ---------------------------------------------------------------
 ;;; The half-scratch of a circle: the Pluto glyph (German Pluto symbol)

@@ -94,11 +94,14 @@ needed to handle.
 
 and `CIRCLE-ORBIT-P` (a genuine circle / oval) adds:
 
-4. **`max_k |τ_k| < *circle-max-cusp*`** (≈ 0.75π), where `τ_k` is the windowed
-   turning of §2 — **no sharp cusp**. This is what tells a real oval from a
-   scratch: a scratch's turnaround is a near-π reversal whether or not its bowed
-   arms happen to form a lens that orbits, while a drawn oval's closure kink
-   stays well under this. (Measured: jittery ovals ≤ 0.6π; scratch cusps ≥ 0.86π.)
+4. **interior peak ratio `max|τ_k| / mean|τ_k| < *circle-max-cusp-ratio*`**
+   (≈ 7), where `τ_k` is the windowed turning of §2 over the *interior* (the
+   closure kink at the stroke's very ends is excluded).  This is what tells a
+   genuine oval from an arrow: a smooth loop spreads its turning evenly (a circle
+   ≈ 1, a flat oval's pointy tips push it to ~5), while a cusp is a sharp *spike*
+   — an arrow vertex ~10+, a scratch reversal higher.  Unlike an absolute-turn
+   threshold it is shape-invariant, so a very flat oval's high tip curvature does
+   not read as a cusp. (Measured: ovals ≤ ~5, arrow vertices ≥ ~10.)
 
 A `circle`'s orientation is `sign(Φ)`.
 
@@ -182,7 +185,7 @@ vB = P_end   − pivot      (vector from the cusp out along arm B)
 
 `φ` depends only on *directions*, never lengths. Then:
 
-- **`φ < φ_fold` (≈ `0.30π`)** → arms collinear → **retrace** → **scratch**.
+- **`φ < φ_fold` (≈ `0.15π`)** → arms collinear → **retrace** → **scratch**.
   Cross-check: reverse `B`, resample both arms from the pivot outward, require
   mean `|A_i − B_i| / S < ε_overlap`. (A short return still overlaps the *start*
   of `A`, so the overlap is measured on the shorter arm — length-invariant.)
@@ -301,15 +304,15 @@ a stroke consumed as a live drag is suppressed from the discrete stream.
 | symbol                       | meaning                                     | default  |
 |------------------------------|---------------------------------------------|----------|
 | `*resample-n*`               | resample count                              | 64       |
-| `dotₛ , dotₗ`               | dot max bbox / max length (px)              | 38 / 90  |
+| `dotₛ , dotₗ`               | dot max bbox / max length (px)              | 38 / 30  |
 | `*circle-min-sweep*`         | min **signed** centroid sweep for a loop    | 1.4π     |
 | `*circle-min-radius-ratio*`  | min min/mean radius about centroid          | 0.25     |
-| `*circle-max-cusp*`          | max windowed turn inside a loop             | 0.75π    |
+| `*circle-max-cusp-ratio*`    | max interior peak ratio (max/mean τ) in a loop| 7.0      |
 | `*loop-max-straightness*`    | max `|start−end|/L` for a closed loop       | 0.45     |
 | `*vertex-turning*`           | min windowed turn for a cusp                | 0.30π    |
 | `*vertex-peak-ratio*`        | cusp must beat this × mean windowed turn     | 1.9      |
 | `*vertex-window-frac*`       | window fraction (`w = N/12`)                | 1/12     |
-| `*fold-angle*`               | arm angle: scratch ↔ half-scratch           | 0.30π    |
+| `*fold-angle*`               | arm angle: scratch ↔ half-scratch           | 0.15π    |
 | `ε_overlap` / `ε_mirror`     | retrace / mirror residual (`/S`)           | 0.22 / 0.30 |
 | `*smooth-passes*`            | heavy-smoothing passes for turning math     | 3        |
 | `*pinch-min*`                | min scale displacement `R·|ρ−1|` (px)       | 26       |

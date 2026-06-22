@@ -13,6 +13,7 @@
    (:file "src/evdev")
    (:file "src/water")
    (:file "apps/monitor")
+   (:file "apps/capture")
    (:file "apps/canvas")
    (:file "apps/touchpad")
    (:file "apps/game")))

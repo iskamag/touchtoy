@@ -105,7 +105,7 @@
 
 (defparameter *resample-n*         64)
 (defparameter *dot-max-diag*       38.0d0)
-(defparameter *dot-max-length*     90.0d0)
+(defparameter *dot-max-length*     30.0d0)   ; a tap barely moves: 90px was far too generous
 ;; A loop of ANY shape (circle, oval, blob) is a `circle` token.  It is detected
 ;; by orbit, not by tangent turning: see CENTROID-ORBIT below.
 (defparameter *circle-min-sweep*      (* 1.4d0 pi)  ; min gross angular travel round centroid
@@ -114,11 +114,11 @@
 (defparameter *circle-min-radius-ratio* 0.25d0
    "min radius / mean radius about the centroid.  A loop hugs its centre
     (ratio bounded away from 0); a line/corner crosses its centroid (->0).")
-(defparameter *circle-max-cusp*     (* 0.75d0 pi)
-   "max windowed turning allowed inside a loop.  This is what tells a real
-    (possibly jittery) oval from a scratch: a scratch's turnaround cusp is a
-    near-180-degree reversal (~pi) whether or not its bowed arms happen to form
-    a lens that orbits, while a drawn oval's closure kink stays well under this.")
+(defparameter *circle-max-cusp-ratio* 7.0d0
+   "max INTERIOR peak ratio (max/mean windowed turning) allowed in a loop.  A
+    loop spreads its turning evenly (a circle is ~1, a flat oval's pointy tips
+    push it to ~5); an arrow's vertex is a sharp SPIKE (~10+).  This is the
+    shape-invariant way to tell a genuine (if eccentric) oval from a narrow V.")
 (defparameter *loop-max-straightness* 0.45d0
    "max |start-end|/arc-length for a loop.  A closed curve (circle, oval, even a
     3/4 circle) starts and ends near the same point; an open V / arrow does not,
@@ -127,7 +127,7 @@
 (defparameter *vertex-turning*     (* 0.30d0 pi))  ; theta_vertex : min cusp turn
 (defparameter *vertex-peak-ratio*  1.9d0)     ; cusp must beat 1.9x mean windowed turn
 (defparameter *vertex-window-frac* 1/12)      ; w = N/12
-(defparameter *fold-angle*         (* 0.30d0 pi))  ; phi_fold scratch<->half-scratch
+(defparameter *fold-angle*         (* 0.15d0 pi))  ; phi_fold scratch<->half-scratch
 (defparameter *overlap-residual*   0.22d0)    ; epsilon_overlap (/ S)
 (defparameter *mirror-residual*    0.30d0)    ; epsilon_mirror  (/ S)
 (defparameter *smooth-alpha*       0.5d0)
@@ -302,7 +302,13 @@
       (make-instance 'line :points arm :direction (chord-direction arm))
       ;; the arm is already denoised (a slice of the heavily-smoothed stroke);
       ;; just resample to restore resolution for the turning math, one light pass.
-      (classify-primitive (smooth-points (resample-list arm 40)))))
+      (let ((g (classify-primitive (smooth-points (resample-list arm 40)))))
+        ;; a `dot` is not a valid inner shape -- a tap has no extent or direction
+        ;; to retrace or mirror, so a "scratch of a dot" is meaningless.  Promote
+        ;; it to a line (its chord direction); the smallest inner is a line.
+        (if (typep g 'dot)
+            (make-instance 'line :points arm :direction (chord-direction arm))
+            g))))
 
 ;;; --- Loop detection by orbit (replaces tangent-turning circle test) ---------
 ;;;
@@ -359,23 +365,32 @@
 
 (defun circle-orbit-p (points)
   "Does POINTS describe a closed loop (circle / oval / blob) of any shape,
-   drawn once around?  LOOP-ORBIT-P (it orbits once) AND no sharp CUSP anywhere
-   (max windowed turn below the cusp limit).  The cusp test is what tells a real
-   (possibly jittery) oval from a scratch: a scratch's turnaround is a
-   near-pi reversal whether or not its bowed arms happen to form a lens that
-   orbits.  (The Pluto detector uses LOOP-ORBIT-P directly on its remainder --
-   its chord transversal has already ruled out a scratch, so the cusp gate would
-   only reject the loop for the harmless kink where the chord was cut out.)"
+   drawn once around?  LOOP-ORBIT-P (it orbits once) AND no sharp cusp: the
+   interior peak ratio (max/mean windowed turning) is low.  A smooth loop
+   spreads its turning evenly; a cusp -- an arrow's vertex, a scratch's
+   turnaround -- spikes.  (The Pluto detector uses LOOP-ORBIT-P directly on its
+   remainder -- its chord transversal has already ruled out a scratch.)"
   (and (loop-orbit-p points)
-       (< (max-windowed-turn points) *circle-max-cusp*)))
+       (< (cusp-peak-ratio points) *circle-max-cusp-ratio*)))
 
-(defun max-windowed-turn (points)
-  "Largest |windowed turning| over the stroke.  A scratch's cusp concentrates a
-   near-pi reversal in one window; a smooth loop spreads its turning evenly."
-  (let ((tau (windowed-turning (smooth-points points))))
-    (if (plusp (length tau))
-        (loop for x across tau maximize (abs x))
-        0.0d0)))
+(defun cusp-peak-ratio (points)
+  "Interior peak ratio of the windowed turning: max |τ_k| / mean |τ_k| over the
+   interior (the range FIND-VERTICES scans).  A smooth loop spreads its turning
+   evenly (ratio ~1; a flat oval's pointy tips push it to ~5); a cusp is a sharp
+   spike (an arrow vertex ~10+, a scratch reversal higher).  Shape-invariant,
+   unlike the absolute turn."
+  (let* ((tau (windowed-turning (smooth-points points)))
+         (n (length tau))
+         (w (max 2 (floor (* n *vertex-window-frac*)))))
+    (if (<= n (* 2 w))
+        0.0d0
+        (let ((mx 0.0d0) (sum 0.0d0) (cnt 0))
+          (loop for k from w below (- n w)
+                do (incf sum (abs (aref tau k))) (incf cnt)
+                   (setf mx (max mx (abs (aref tau k)))))
+          (if (and (plusp cnt) (> sum 1d-6))
+              (/ mx (/ sum cnt))
+              0.0d0)))))
 
 (defun make-circle (points)
   (multiple-value-bind (ratio gross signed) (centroid-orbit points)
@@ -390,13 +405,17 @@
    direction-snapped line/corner.  Per the spec the 8 compass directions are
    SPLIT across two tokens -- the 4 cardinals are a `line`, the 4 diagonals are
    a `corner` (a straight diagonal drag is a corner, as is a quarter-circle arc;
-   a quarter-arc's chord is always diagonal)."
-  (when (< (length points) *seg-min-pts*)
-    (return-from classify-primitive
-      (make-instance 'line :points points :direction (chord-direction points))))
+   a quarter-arc's chord is always diagonal).
+
+   A stationary tap has path-length ~0, so RESAMPLE-LIST returns the original
+   few samples unchanged; it must still read as a dot, so DOT-P is checked BEFORE
+   the minimum-point fallback (which would otherwise default a no-movement tap to
+   a line)."
   (cond
     ((dot-p points)
      (make-instance 'dot :points points))
+    ((< (length points) *seg-min-pts*)
+     (make-instance 'line :points points :direction (chord-direction points)))
     ((circle-orbit-p points)
      (make-circle points))
     (t
@@ -529,9 +548,12 @@
             (< 0.25d0 ratio 4.0d0)
             (< (overlap-residual arm-a arm-b scale) *overlap-residual*))
        :scratch)
-      ;; half-scratch: arms diverge (large φ), comparable lengths, mirror-symmetric
+      ;; half-scratch: arms diverge (large φ) and are mirror-symmetric.  Arm
+      ;; lengths may be very asymmetric (a checkmark has a short down-stroke and
+      ;; a long up-stroke, ratio ~2-3), and the mirror-residual is measured over
+      ;; the shorter arm, so the ratio bound is loose (matching scratch).
       ((and (>= phi *fold-angle*)
-            (< 0.45d0 ratio 2.2d0)
+            (< 0.25d0 ratio 4.0d0)
             (< (mirror-residual arm-a arm-b pivot scale) *mirror-residual*))
        :half-scratch)
       (t nil))))
@@ -599,17 +621,36 @@
 
 (defun classify (stroke)
   "Classify a single stroke into a list of gesture objects."
-  (let* ((resampled (resample-list (stroke-points stroke) *resample-n*))
+  (let* ((raw (stroke-points stroke))
+         ;; Adaptive resample count: cap N so adjacent samples are >= ~2px apart.
+         ;; A short stroke forced to 64 points oversamples (0.6px spacing on a
+         ;; 40px tap), and per-pixel jitter then dominates each tangent delta,
+         ;; manufacturing false cusps.  Real cusps are unaffected (long strokes
+         ;; still get the full 64).
+         (rn (max *seg-min-pts* (min *resample-n* (floor (path-length raw) 2))))
+         (resampled (resample-list raw rn))
          ;; Two smoothings of the SAME resampling (so indices align):
           ;;   * pts-sharp (light, preserves cusps) -> vertex detection
           ;;   * pts       (heavy, denoised)        -> turning / primitive math
          (pts-sharp (smooth-points resampled))
          (pts (smooth-n resampled *smooth-passes*))
          (scale (stroke-scale pts)))
-    (when (< (length pts) *seg-min-pts*)
-      (return-from classify (list (classify-primitive pts))))
     (when (dot-p pts)
       (return-from classify (list (make-instance 'dot :points pts))))
+    (when (< (length pts) *seg-min-pts*)
+      (return-from classify (list (classify-primitive pts))))
+    ;; A circle drawn forwards then backwards (a "scratch of a circle") is, per
+    ;; the spec, still just a circle -- it overlaps itself.  Its SIGNED sweep
+    ;; cancels to ~0 (so CIRCLE-ORBIT-P rejects it) and the turnaround is a cusp,
+    ;; so it would otherwise be split into a scratch-of-circle.  Catch it here by
+    ;; GROSS sweep: a double traversal orbits ~4pi, far above any single loop
+    ;; (~2pi) or a line-scratch (~2pi, doesn't orbit).
+    (multiple-value-bind (cs-ratio cs-gross cs-signed) (centroid-orbit pts)
+      (declare (ignore cs-signed))
+      (when (and (>= cs-gross (* 3.5d0 pi))
+                 (>= cs-ratio *circle-min-radius-ratio*)
+                 (< (straightness pts) *loop-max-straightness*))
+        (return-from classify (list (make-circle pts)))))
     ;; The half-scratch of a circle (Pluto ⯖): a loop with a chord through it.
     ;; Runs BEFORE the plain circle check: an off-centre chord does not pull the
     ;; whole-stroke radius ratio below the loop threshold, so a Pluto would
