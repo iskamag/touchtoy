@@ -62,20 +62,27 @@ Turning at `i`: `Δ_i = wrap(θ_{i+1} − θ_i) ∈ (−π, π]`.
 
 ---
 
-## 1. Timing — compound stroke detection
+## 1. Momentum analysis — compound stroke detection
 
 Each resampled point carries a timestamp `t_i`. The **inter-point delta**
 `δ_i = t_{i+1} − t_i` reveals the finger's speed: a **pause** (δ ≫ median)
 means the finger decelerated — either a braking reversal (scratch) or a change
 of intent between separate gestures.
 
-- **dt-median** = median of all `δ_i`.
-- **has-pauses** = any `δ_i > 30 × dt-median`. Single gestures (circles, Plutos)
-  have natural timing variation up to ~22×; compounds start at ~39×.
+`src/stroke.lisp` defines `analyze-momentum` which classifies each point
+into momentum events based on raw dt / median-dt ratios (not smoothed
+velocity, because smoothing washes out brief pauses at turnarounds):
 
-When `has-pauses` is true, whole-stroke checks (Pluto, circle-orbit) are
-**skipped** — a compound stroke has enough sweep and straight runs to fool
-those detectors, but the pause proves it's multiple gestures.
+- **dt-median** = median of all `δ_i`.
+- **`:stop`** — any `δ_i > 30 × dt-median` (compound junction, finger lifted).
+- **`:brake`** — any `δ_i > 5 × dt-median` (intentional reversal / scratch turnaround).
+- **`:glide`** — `δ_i` consistently near the median (continuous sweep).
+- **`:unknown`** — no timestamps available (synthetic data, geometry decides).
+
+`:stop` events gate whole-stroke checks (Pluto, circle-orbit) — a compound
+stroke has enough sweep and straight runs to fool those detectors, but the
+pause proves it's multiple gestures. `:stop` events are also added as
+timing vertices for compound splits.
 
 ---
 
@@ -204,16 +211,20 @@ vB = P_end   − pivot      (vector from the cusp out along arm B)
   When timing is known, mirror also requires overlap (diverging + no overlap =
   two separate gestures, not a continuous cursive motion).
 
-### Timing and the scratch / half-scratch distinction
+### Momentum and the scratch / half-scratch distinction
 
-The **pause** `δ` at the vertex tells us about intent:
+The momentum event at the vertex (derived from `analyze-momentum`)
+determines how the two arms interact:
 
-- **`δ > 5× median`** → braking pause → **scratch** (finger stopped and reversed).
-- **`δ < 5× median`** → continuous motion → **half-scratch** (cursive 'o').
-- **`:unknown`** (no timing data, synthetic tests) → fall back to geometry alone.
+- **`:brake`** — dt > 5× median → intentional reversal → **scratch**
+- **`:glide`** — dt near median → continuous sweep → **half-scratch**
+- **`:unknown`** — no timing data → geometry alone decides
+- **`:stop`** — dt > 30× median → the pair may still form a compound
+  (a pause with a bona-fide retrace/mirror is still a compound — `:stop`
+  only gates whole-stroke detectors, not the rewrite rules)
 
-When `pause-p = t` and arms diverge with no overlap, the pair is classified as
-**two separate gestures** (change of intent, not a retrace/mirror).
+When `momentum = :glide` and arms diverge with no overlap, the pair is
+classified as **two separate gestures** (cursive crossing, not a mirrored pair).
 
 ### Backward absorption
 
@@ -242,9 +253,10 @@ A Pluto is recognised by:
    and which **dips into the interior** (`min r along the run < 0.5·r_mean`);
 3. removing the chord leaves a real loop behind (`LOOP-ORBIT-P` on the remainder).
 
-**Timing gate.** The Pluto check is **skipped** when `has-pauses` is true (§1):
-a LINE+CIRCLE compound has enough sweep and a straight enough LINE segment to
-fool the chord detector, but the 30× pause proves it's two separate gestures.
+**Timing gate.** The Pluto check is **skipped** when the stroke has `:stop`
+events (§1) or a sharp reversal (windowed turning > 0.9π): a LINE+CIRCLE
+compound has enough sweep and a straight enough LINE segment to fool the
+chord detector, but the 30× pause proves it's two separate gestures.
 
 This runs *before* the plain circle check. When it fires we emit a single
 `half-scratch` whose inner is a `circle` and whose direction is the chord's.
@@ -331,9 +343,9 @@ a stroke consumed as a live drag is suppressed from the discrete stream.
 | `*smooth-passes*`            | heavy-smoothing passes for turning math     | 3        |
 | `*pinch-min*`                | min scale displacement `R·|ρ−1|` (px)       | 26       |
 | `tap_max`                    | dot ↔ modifier duration (µs)               | 250000   |
-| (timing) compound threshold  | dt > 30× median → compound stroke           | 30×      |
-| (timing) scratch threshold   | dt > 5× median → braking pause             | 5×       |
-| (timing) vertex threshold    | dt > 10× median → timing vertex             | 10×      |
+| (momentum) stop threshold    | dt > 30× median → compound junction         | 30×      |
+| (momentum) brake threshold   | dt > 5× median → scratch reversal           | 5×       |
+| (momentum) glide threshold   | dt < 1.5× median → continuous sweep         | 1.5×     |
 
 Lengths are expressed against `S` (stroke scale) wherever a length is compared,
 so the same gesture small or large, fast or slow, classifies identically.

@@ -86,7 +86,7 @@
 (defparameter *vertex-turning*     (* 0.30d0 pi))
 (defparameter *vertex-peak-ratio*  1.9d0)
 (defparameter *vertex-window-frac* 1/12)
-(defparameter *fold-angle*         (* 0.15d0 pi))
+(defparameter *fold-angle*         (* 0.15d0 pi))  ; phi_fold scratch<->half-scratch
 (defparameter *overlap-residual*   0.22d0)
 (defparameter *mirror-residual*    0.30d0)
 (defparameter *smooth-alpha*       0.5d0)
@@ -408,18 +408,28 @@
                              (- (point-y start) (point-y pivot))
                              (- (point-x end)   (point-x pivot))
                              (- (point-y end)   (point-y pivot))))
-         (collinear (< phi *fold-angle*))
-         (overlap (< (overlap-residual arm-a arm-b scale) *overlap-residual*))
-         (mirror  (< (mirror-residual arm-a arm-b pivot scale) *mirror-residual*)))
-    (cond
-      ((and (not (eq momentum :glide)) collinear overlap
-            (< 0.25d0 ratio 4.0d0))
-       :scratch)
-      ((and (< 0.25d0 ratio 4.0d0)
-            (or (and (>= phi *fold-angle*) mirror
-                     (or (eq momentum :unknown) overlap))
-                (and (eq momentum :glide) collinear overlap)))
-       :half-scratch))))
+          (collinear (< phi *fold-angle*))
+          (overlap-val (overlap-residual arm-a arm-b scale))
+          (overlap (< overlap-val *overlap-residual*))
+          (mirror-val (mirror-residual arm-a arm-b pivot scale))
+          (mirror  (< mirror-val *mirror-residual*)))
+     (cond
+       ;; Near-collinear arms that mirror much better than retrace
+       ;; are half-scratches — a narrow V looks collinear but is
+       ;; a mirror, not a retrace.  Check before scratch so the
+       ;; scratch condition doesn't claim it via overlap.
+       ((and (< 0.25d0 ratio 4.0d0)
+             (< phi *fold-angle*) (> phi 0.1d0)
+             mirror (< mirror-val (* 0.15d0 overlap-val)))  ; mirror >> retrace
+        :half-scratch)
+       ((and (not (eq momentum :glide)) collinear overlap
+             (< 0.25d0 ratio 4.0d0))
+        :scratch)
+       ((and (< 0.25d0 ratio 4.0d0)
+             (or (and (>= phi *fold-angle*) mirror
+                      (or (eq momentum :unknown) overlap))
+                 (and (eq momentum :glide) collinear overlap)))
+        :half-scratch))))
 
 (defun find-chord-transversal (v cx cy rmean &key (straight-thresh 0.88d0))
   "Longest straight run through the disk with endpoints on the boundary
@@ -442,34 +452,46 @@
                        (setf best (list i j run))))))))
     best))
 
+(defun %try-pluto-chord (points thresh signed-orig)
+  "Try to find a Pluto chord at a given straightness threshold.
+   Returns (values chord-direction loop-points) or NIL.
+   SIGNED-ORIG is the original loop's signed orbit (for orientation check)."
+  (multiple-value-bind (cx cy) (centroid points)
+    (let* ((v (coerce points 'vector)) (c (make-point :x cx :y cy))
+           (rmean (/ (loop for p across v sum (distance p c)) (length v)))
+           (chord (find-chord-transversal v cx cy rmean :straight-thresh thresh)))
+      (when chord
+        (let* ((i (first chord)) (j (second chord))
+               (rem (append (loop for k below i collect (aref v k))
+                            (loop for k from (1+ j) below (length v) collect (aref v k)))))
+          (multiple-value-bind (rr rg rs) (centroid-orbit rem)
+            (declare (ignore rr rg))
+            (when (and (>= (abs rs) *circle-min-sweep*)
+                       (< (straightness rem) *loop-max-straightness*)
+                       (< (cusp-peak-ratio rem) *circle-max-cusp-ratio*)
+                       ;; Remainder must orbit in the same direction
+                       ;; as the original loop — rejecting a marginal
+                       ;; chord that flips the orientation.
+                       (eq (if (plusp signed-orig) :cw :ccw)
+                           (if (plusp rs) :cw :ccw)))
+              (values (chord-direction (third chord)) rem))))))))
+
 (defun circle-half-scratch-p (points)
   "Pluto ⯖ — loop with a chord crossing its interior.
    Tries standard chord straightness (0.88), then relaxed (0.84)
-   for slightly curved chords on real touchpads."
+   for slightly curved chords on real touchpads.
+   NOTE: explicit MV binding needed because SBCL's `or` does not
+   propagate multiple values through the `and`/`or` chain."
   (multiple-value-bind (ratio gross signed) (centroid-orbit points)
-    (declare (ignore ratio signed))
+    (declare (ignore ratio))
     (when (>= gross *circle-min-sweep*)
-      (multiple-value-bind (cx cy) (centroid points)
-        (let* ((v (coerce points 'vector)) (c (make-point :x cx :y cy))
-               (rmean (/ (loop for p across v sum (distance p c)) (length v))))
-          (labels ((try (thresh)
-                     (let ((chord (find-chord-transversal v cx cy rmean
-                                                          :straight-thresh thresh)))
-                       (when chord
-                         (let* ((i (first chord)) (j (second chord))
-                                (rem (append (loop for k below i collect (aref v k))
-                                             (loop for k from (1+ j) below (length v)
-                                                   collect (aref v k)))))
-                           (multiple-value-bind (rr rg rs) (centroid-orbit rem)
-                             (declare (ignore rr rg))
-                             (when (and (>= (abs rs) *circle-min-sweep*)
-                                        (< (straightness rem) *loop-max-straightness*)
-                                        (< (cusp-peak-ratio rem) *circle-max-cusp-ratio*))
-                               (return-from circle-half-scratch-p
-                                 (values (chord-direction (third chord)) rem)))))))))
-            (try 0.88d0)
-            (try 0.84d0)
-            nil))))))
+      (let ((chord-normal
+             (multiple-value-list (%try-pluto-chord points 0.88d0 signed)))
+            (chord-relaxed
+             (multiple-value-list (%try-pluto-chord points 0.84d0 signed))))
+        (cond
+          ((car chord-normal) (values-list chord-normal))
+          ((car chord-relaxed) (values-list chord-relaxed)))))))
 
 ;;; 4  Momentum analysis — replaces old timing thresholds
 
@@ -489,13 +511,12 @@
            (events nil))
       (when (> dt-median 0)
         (loop for i from 0 below (length dts) for d in dts
-              when (and (> d (* 30 dt-median)) (< i (- n 2)))
-              do (push (cons i :stop) events))
-        (loop for i from 0 below (length dts) for d in dts
-              when (and (> d (* 5 dt-median)) (< i (- n 2)))
-              do (push (cons i :brake) events))
-        (loop for i from 1 below (1- (length dts))
-              for d = (nth i dts)
+              when (< i (- n 2))
+              do (when (> d (* 30 dt-median))
+                   (push (cons i :stop) events))
+                 (when (> d (* 5 dt-median))
+                   (push (cons i :brake) events)))
+        (loop for i from 1 below (1- (length dts)) for d = (nth i dts)
               when (and (< d (* 1.5 dt-median))
                         (< (abs (- d (nth (1- i) dts))) (* 0.4 dt-median))
                         (< (abs (- d (nth (1+ i) dts))) (* 0.4 dt-median)))
@@ -579,9 +600,9 @@
                                    :points (append arm-a (rest b)) :inner inner
                                    :direction (chord-direction (append arm-a (rest b))))))
                        (setf (aref merged i) :compound (aref merged j) t))))))
-      (loop for i from 0 below n
-            unless (eq (aref merged i) t)
-            collect (nth i tokens)))))
+    (loop for i from 0 below n
+          unless (eq (aref merged i) t)
+          collect (nth i tokens)))))
 
 ;;; 7  Segment classification
 
