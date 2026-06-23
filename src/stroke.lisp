@@ -112,6 +112,7 @@
 (defparameter *seg-min-pts*        4)
 (defparameter *arc-min-turning*    (* 0.72d0 pi))
 (defparameter *arc-glide-min-turning* (* 0.35d0 pi))
+(defparameter *diagonal-arc-min-turning* (* 0.60d0 pi))
 (defparameter *arc-min-length*     60.0d0)
 (defparameter *diagonal-line-min-length* 150.0d0)
 
@@ -727,7 +728,7 @@
                                   thereis (find (cdr e) '(:glide :brake))))
              (turning (abs (signed-total-turning pts)))
              (pl (path-length pts))
-             (mom-thresh (if relaxed *arc-glide-min-turning* (* 0.60d0 pi))))
+             (mom-thresh (if relaxed *arc-glide-min-turning* *diagonal-arc-min-turning*)))
         (when (and has-ts-motion
                    (>= turning mom-thresh)
                    (< turning *arc-min-turning*)
