@@ -11,19 +11,25 @@
 (defun stroke-duration (stroke)
   (- (stroke-end stroke) (stroke-start stroke)))
 
+;;; Mixin classes
+
+(defclass directed-mixin ()
+  ((direction :initarg :direction :initform nil)))
+(defclass oriented-mixin ()
+  ((orientation :initarg :orientation :initform nil)))
+
 ;;; Gesture classes
 
 (defclass gesture () ((points :initarg :points :reader gesture-points :initform nil)))
 (defclass dot (gesture) ())
-(defclass line (gesture) ((direction :initarg :direction :reader line-direction)))
-(defclass corner (gesture)
-  ((direction :initarg :direction :reader corner-direction)
-   (orientation :initarg :orientation :reader corner-orientation :initform nil)))
-(defclass circle (gesture) ((orientation :initarg :orientation :reader circle-orientation)))
+(defclass line (directed-mixin gesture) ())
+(defclass corner (directed-mixin oriented-mixin gesture) ())
+(defclass circle (oriented-mixin gesture) ())
+(defclass diagonal-line (directed-mixin gesture) ())
+(defclass arc (directed-mixin oriented-mixin gesture) ())
 (defclass scratch (gesture) ((inner :initarg :inner :reader scratch-inner)))
-(defclass half-scratch (gesture)
-  ((inner :initarg :inner :reader half-scratch-inner)
-   (direction :initarg :direction :reader half-scratch-direction :initform nil)))
+(defclass half-scratch (directed-mixin gesture)
+  ((inner :initarg :inner :reader half-scratch-inner)))
 (defclass expand (gesture)
   ((count :initarg :count :reader expand-count)
    (centroid :initarg :centroid :reader expand-centroid)))
@@ -33,6 +39,15 @@
 (defclass modifier (gesture) ((position :initarg :position :reader modifier-position)))
 (defclass tap-object (gesture) ((target :initarg :target :reader tap-object-target)))
 
+;; Backward-compatible accessors
+(defun line-direction (g) (gesture-direction g))
+(defun corner-direction (g) (gesture-direction g))
+(defun corner-orientation (g) (gesture-orientation g))
+(defun circle-orientation (g) (gesture-orientation g))
+(defun arc-direction (g) (gesture-direction g))
+(defun arc-orientation (g) (gesture-orientation g))
+(defun half-scratch-direction (g) (gesture-direction g))
+
 ;;; Gesture protocol
 
 (defgeneric gesture-kind (g))
@@ -40,6 +55,8 @@
 (defmethod gesture-kind ((g line)) :line)
 (defmethod gesture-kind ((g corner)) :corner)
 (defmethod gesture-kind ((g circle)) :circle)
+(defmethod gesture-kind ((g diagonal-line)) :diagonal-line)
+(defmethod gesture-kind ((g arc)) :arc)
 (defmethod gesture-kind ((g scratch)) :scratch)
 (defmethod gesture-kind ((g half-scratch)) :half-scratch)
 (defmethod gesture-kind ((g expand)) :expand)
@@ -48,11 +65,12 @@
 (defmethod gesture-kind ((g tap-object)) :tap-object)
 
 (defgeneric gesture-direction (g))
-(defmethod gesture-direction ((g line)) (line-direction g))
-(defmethod gesture-direction ((g corner)) (corner-direction g))
-(defmethod gesture-direction ((g circle)) (circle-orientation g))
-(defmethod gesture-direction ((g half-scratch)) (half-scratch-direction g))
+(defmethod gesture-direction ((g directed-mixin)) (slot-value g 'direction))
 (defmethod gesture-direction ((g gesture)) nil)
+
+(defgeneric gesture-orientation (g))
+(defmethod gesture-orientation ((g oriented-mixin)) (slot-value g 'orientation))
+(defmethod gesture-orientation ((g gesture)) nil)
 
 (defgeneric gesture-from (g))
 (defmethod gesture-from ((g gesture))
@@ -92,6 +110,10 @@
 (defparameter *smooth-alpha*       0.5d0)
 (defparameter *smooth-passes*      3)
 (defparameter *seg-min-pts*        4)
+(defparameter *arc-min-turning*    (* 0.75d0 pi))
+(defparameter *arc-glide-min-turning* (* 0.40d0 pi))
+(defparameter *arc-min-length*     60.0d0)
+(defparameter *diagonal-line-min-length* 150.0d0)
 
 ;;; Geometry primitives
 
@@ -303,17 +325,32 @@
     ((circle-orbit-p points (smooth-points points))
      (make-circle points))
     (t
-     (let ((dir (chord-direction points)))
-       (if (cardinal-direction-p dir)
-           (make-instance 'line :points points :direction dir)
-           (let* ((theta (signed-total-turning points))
-                  (orientation (if (> (abs theta) (* 0.25d0 pi))
-                                   (if (plusp theta) :cw :ccw) nil)))
-             (make-instance 'corner :points points
-                            :direction (if orientation
-                                           (rotate-dir dir (if (eq orientation :cw) -2 2))
-                                           dir)
-                            :orientation orientation)))))))
+     (let* ((dir (chord-direction points))
+            (theta (signed-total-turning points))
+            (abst (abs theta))
+            (pl (path-length points))
+            (scale (stroke-scale points)))
+       (cond
+         ;; Arc (half-circle): enough turning and long enough to be unambiguous
+         ((and (>= abst *arc-min-turning*)
+               (>= pl *arc-min-length*))
+          (make-instance 'arc :points points
+                         :direction dir
+                         :orientation (if (plusp theta) :cw :ccw)))
+         ;; Diagonal chord
+         ((not (cardinal-direction-p dir))
+          (if (< abst (* 0.25d0 pi))
+              ;; Straight diagonal
+               (if (>= pl *diagonal-line-min-length*)
+                  (make-instance 'diagonal-line :points points :direction dir)
+                  (make-instance 'corner :points points :direction dir :orientation nil))
+              ;; Curved diagonal (quarter-arc)
+              (make-instance 'corner :points points
+                             :direction (rotate-dir dir (if (plusp theta) -2 2))
+                             :orientation (if (plusp theta) :cw :ccw))))
+         ;; Cardinal chord → line
+         (t
+           (make-instance 'line :points points :direction dir)))))))
 
 ;;; 2  Vertex detection
 
@@ -418,17 +455,17 @@
        ;; are half-scratches — a narrow V looks collinear but is
        ;; a mirror, not a retrace.  Check before scratch so the
        ;; scratch condition doesn't claim it via overlap.
-       ((and (< 0.25d0 ratio 4.0d0)
-             (< phi *fold-angle*) (> phi 0.1d0)
-             mirror (< mirror-val (* 0.15d0 overlap-val)))  ; mirror >> retrace
+        ((and (< 0.25d0 ratio 4.0d0)
+              (< phi *fold-angle*) (> phi (* 0.1d0 pi))
+              mirror (< mirror-val (* 0.15d0 overlap-val)))  ; mirror >> retrace
         :half-scratch)
        ((and (not (eq momentum :glide)) collinear overlap
              (< 0.25d0 ratio 4.0d0))
         :scratch)
-       ((and (< 0.25d0 ratio 4.0d0)
-             (or (and (>= phi *fold-angle*) mirror
-                      (or (eq momentum :unknown) overlap))
-                 (and (eq momentum :glide) collinear overlap)))
+        ((and (< 0.25d0 ratio 4.0d0)
+              (or (and (>= phi *fold-angle*) mirror
+                       (or (eq momentum :unknown) overlap))
+                  (and (eq momentum :glide) collinear overlap)))
         :half-scratch))))
 
 (defun find-chord-transversal (v cx cy rmean &key (straight-thresh 0.88d0))
@@ -478,13 +515,11 @@
 
 (defun circle-half-scratch-p (points)
   "Pluto ⯖ — loop with a chord crossing its interior.
-   Tries standard chord straightness (0.88), then relaxed (0.84)
-   for slightly curved chords on real touchpads.
-   NOTE: explicit MV binding needed because SBCL's `or` does not
-   propagate multiple values through the `and`/`or` chain."
+   Uses a higher sweep threshold (2π) than LOOP-ORBIT-P to avoid
+   mistaking bowed-arm scratches for Pluto glyphs."
   (multiple-value-bind (ratio gross signed) (centroid-orbit points)
     (declare (ignore ratio))
-    (when (>= gross *circle-min-sweep*)
+    (when (>= gross (* 2.0d0 pi))
       (let ((chord-normal
              (multiple-value-list (%try-pluto-chord points 0.88d0 signed)))
             (chord-relaxed
@@ -658,7 +693,7 @@
                           (and (= sub-len best-len) (> sub-score best-score)))
                   do (setf best sub-result best-len sub-len best-score sub-score))))
         (cond
-          ((and (not has-stop) (> (straightness pts) 0.8d0))
+          ((> (straightness pts) 0.8d0)
            (list (classify-primitive pts)))
           ((and has-stop (> best-len 3))
            (let ((single (list (classify-primitive pts))))
@@ -682,6 +717,25 @@
       (return-from classify (list (classify-primitive pts))))
     (let ((momentum-events (analyze-momentum pts))
           (scale (stroke-scale pts)))
+      ;; Momentum-aware arc: smooth or decelerating motion with moderate
+      ;; turning is likely an intentional arc, not a noisy line.
+      ;; Only arcs with cardinal chords — diagonal-chord strokes are
+      ;; corners by spec, even with momentum.
+      (let* ((dir (chord-direction pts))
+             (has-ts-motion (loop for e in momentum-events
+                                  thereis (find (cdr e) '(:glide :brake))))
+             (turning (abs (signed-total-turning pts)))
+             (pl (path-length pts)))
+        (when (and has-ts-motion
+                   (cardinal-direction-p dir)
+                   (>= turning *arc-glide-min-turning*)
+                   (>= turning *arc-glide-min-turning*)
+                   (< turning *arc-min-turning*)
+                   (>= pl *arc-min-length*))
+          (return-from classify
+            (list (make-instance 'arc :points pts
+                                 :direction (chord-direction pts)
+                                 :orientation (if (plusp (signed-total-turning pts)) :cw :ccw))))))
       (or (try-whole-stroke pts pts-sharp momentum-events)
           (classify-segments pts pts-sharp scale momentum-events)))))
 

@@ -122,11 +122,19 @@
   (is (eq :n (gesture-direction (car (classify-key :line-n))))))
 
 (test diagonal-is-corner
-  ;; a straight diagonal drag is a CORNER (the 4 diagonals), not a line.
-  ;; This is the line/corner split from pre-spec.txt: Line = 4 cardinals,
-  ;; Quarter-circle = 4 diagonals (aka corner).
-  (is (eql 'corner (first-type :diag-ne)))
-  (is (eq :ne (gesture-direction (car (classify-key :diag-ne))))))
+  ;; a short straight diagonal drag (under *diagonal-line-min-length*)
+  ;; is still a CORNER nil, not a diagonal-line.
+  (let* ((pts (loop for i from 0 below 8 collect (pt (+ 100 (* i 4d0)) (- 500 (* i 4d0)))))
+         (g (car (classify (make-stroke :points pts :finger 0 :start 0 :end 1000000)))))
+    (is (eql 'corner (type-of g)))
+    (is (eq :ne (gesture-direction g)))
+    (is (null (corner-orientation g)))))
+
+(test long-diagonal-is-diagonal-line
+  ;; a long straight diagonal stroke is unambiguously a diagonal-line
+  (let ((g (car (classify-key :diag-ne))))
+    (is (eql 'diagonal-line (type-of g)))
+    (is (eq :ne (gesture-direction g)))))
 
 (test corner-is-arc
   ;; a corner is a quarter-circle ARC (its chord is a diagonal)
@@ -144,9 +152,9 @@
   (is (eql 'circle (first-type :oval-04)))
   (is (eql 'circle (first-type :oval-03))))
 
-(test half-circle-is-line
-  ;; a half-circle (~pi sweep) has no token; it degrades to its chord direction
-  (is (eql 'line (first-type :half-circle))))
+(test half-circle-is-arc
+  ;; a half-circle (~pi sweep) has enough turning for an arc primitive
+  (is (eql 'arc (first-type :half-circle))))
 
 (test scratch                            ; kind is robust under jitter
   (is (eql 'scratch (first-type :scratch-line)))

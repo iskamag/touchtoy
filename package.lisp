@@ -7,12 +7,14 @@
    #:stroke #:make-stroke #:stroke-points #:stroke-finger
    #:stroke-start #:stroke-end #:stroke-duration #:stroke-consumed
    ;; Gesture classes
-   #:gesture #:gesture-stroke
-   #:dot #:line #:line-direction
-   #:corner #:corner-direction #:corner-orientation
-   #:circle #:circle-orientation
-   #:scratch #:scratch-inner
-   #:half-scratch #:half-scratch-inner #:half-scratch-direction
+    #:gesture #:gesture-stroke
+    #:dot #:line #:line-direction
+    #:corner #:corner-direction #:corner-orientation
+    #:circle #:circle-orientation
+    #:diagonal-line
+    #:arc #:arc-direction #:arc-orientation
+    #:scratch #:scratch-inner
+    #:half-scratch #:half-scratch-inner #:half-scratch-direction
    #:expand #:expand-count #:expand-centroid
    #:shrink #:shrink-count #:shrink-centroid
    #:modifier #:modifier-position

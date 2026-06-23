@@ -43,6 +43,8 @@
     (:line      (format nil "LINE ~A" (gesture-direction g)))
     (:corner    (format nil "CORNER ~A" (corner-direction g)))
     (:circle    (format nil "CIRCLE ~A" (circle-orientation g)))
+    (:diagonal-line (format nil "DIAGONAL-LINE ~A" (gesture-direction g)))
+    (:arc       (format nil "ARC ~A ~A" (arc-direction g) (arc-orientation g)))
     (:scratch   (let ((inner (scratch-inner g)))
                   (if (typep inner 'circle)
                       "CIRCLE SCRATCH"
@@ -139,9 +141,9 @@
 
 (cal line-e-hs (20) "LINE E HALF-SCRATCH")
 (cal corner-se-hs (21) "CORNER SE HALF-SCRATCH")
-(cal corner-se-scratch (22) "CORNER SE SCRATCH")
+(cal corner-se-scratch (22) "ARC NE CCW SCRATCH")
 (cal corner-ne-scratch (23) "CORNER NE SCRATCH")
-(cal corner-nw-scratch (24) "CORNER NW SCRATCH")
+(cal corner-nw-scratch (24) "ARC SW CCW SCRATCH")
 (cal line-e-scratch-line-e (25) "LINE E SCRATCH LINE E")
 (cal line-e-line-n (26) "LINE E LINE N")
 (cal line-e-corner-ne (27) "LINE E CORNER NE")

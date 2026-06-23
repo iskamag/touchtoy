@@ -46,6 +46,8 @@
     (:line (list :line (gesture-direction g)))
     (:corner (list :corner (gesture-direction g) (corner-orientation g)))
     (:circle (list :circle (circle-orientation g)))
+    (:diagonal-line (list :diagonal-line (gesture-direction g)))
+    (:arc (list :arc (gesture-direction g) (arc-orientation g)))
     (:scratch (list :scratch (gesture-kind (scratch-inner g))))
     (:half-scratch (list :half-scratch (gesture-kind (half-scratch-inner g))
                          (half-scratch-direction g)))
