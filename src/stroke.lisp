@@ -110,8 +110,8 @@
 (defparameter *smooth-alpha*       0.5d0)
 (defparameter *smooth-passes*      3)
 (defparameter *seg-min-pts*        4)
-(defparameter *arc-min-turning*    (* 0.75d0 pi))
-(defparameter *arc-glide-min-turning* (* 0.40d0 pi))
+(defparameter *arc-min-turning*    (* 0.72d0 pi))
+(defparameter *arc-glide-min-turning* (* 0.35d0 pi))
 (defparameter *arc-min-length*     60.0d0)
 (defparameter *diagonal-line-min-length* 150.0d0)
 
@@ -717,19 +717,19 @@
       (return-from classify (list (classify-primitive pts))))
     (let ((momentum-events (analyze-momentum pts))
           (scale (stroke-scale pts)))
-      ;; Momentum-aware arc: smooth or decelerating motion with moderate
-      ;; turning is likely an intentional arc, not a noisy line.
-      ;; Only arcs with cardinal chords — diagonal-chord strokes are
-      ;; corners by spec, even with momentum.
+      ;; Momentum-aware arc: strokes with real timestamps and moderate
+      ;; turning are likely intentional arcs, not noisy lines.
+      ;; Diagonal-chord strokes need higher turning to stay distinct
+      ;; from quarter-arc corners.
       (let* ((dir (chord-direction pts))
+             (relaxed (cardinal-direction-p dir))
              (has-ts-motion (loop for e in momentum-events
                                   thereis (find (cdr e) '(:glide :brake))))
              (turning (abs (signed-total-turning pts)))
-             (pl (path-length pts)))
+             (pl (path-length pts))
+             (mom-thresh (if relaxed *arc-glide-min-turning* (* 0.60d0 pi))))
         (when (and has-ts-motion
-                   (cardinal-direction-p dir)
-                   (>= turning *arc-glide-min-turning*)
-                   (>= turning *arc-glide-min-turning*)
+                   (>= turning mom-thresh)
                    (< turning *arc-min-turning*)
                    (>= pl *arc-min-length*))
           (return-from classify
