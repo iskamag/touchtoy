@@ -111,7 +111,7 @@
 (defparameter *smooth-passes*      3)
 (defparameter *seg-min-pts*        4)
 (defparameter *arc-min-turning*    (* 0.72d0 pi))
-(defparameter *arc-glide-min-turning* (* 0.35d0 pi))
+(defparameter *arc-glide-min-turning* (* 0.50d0 pi))
 (defparameter *diagonal-arc-min-turning* (* 0.60d0 pi))
 (defparameter *arc-min-length*     60.0d0)
 (defparameter *diagonal-line-min-length* 150.0d0)
