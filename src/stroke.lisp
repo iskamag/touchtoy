@@ -114,7 +114,7 @@
 (defparameter *arc-glide-min-turning* (* 0.50d0 pi))
 (defparameter *diagonal-arc-min-turning* (* 0.60d0 pi))
 (defparameter *arc-min-length*     60.0d0)
-(defparameter *diagonal-line-min-length* 150.0d0)
+(defparameter *diagonal-line-min-length* 300.0d0)
 
 ;;; Geometry primitives
 
@@ -332,11 +332,14 @@
             (pl (path-length points))
             (scale (stroke-scale points)))
        (cond
-         ;; Arc (half-circle): enough turning and long enough to be unambiguous
+         ;; Arc (half-circle): enough turning and long enough to be unambiguous.
+          ;; Direction is the bulge (opening) direction -- perpendicular to the
+          ;; chord, toward the side the arc curves -- so it matches the corner
+          ;; convention rather than reporting the chord.
          ((and (>= abst *arc-min-turning*)
                (>= pl *arc-min-length*))
           (make-instance 'arc :points points
-                         :direction dir
+                         :direction (rotate-dir dir (if (plusp theta) -2 2))
                          :orientation (if (plusp theta) :cw :ccw)))
          ;; Diagonal chord
          ((not (cardinal-direction-p dir))
@@ -722,21 +725,22 @@
       ;; turning are likely intentional arcs, not noisy lines.
       ;; Diagonal-chord strokes need higher turning to stay distinct
       ;; from quarter-arc corners.
-      (let* ((dir (chord-direction pts))
-             (relaxed (cardinal-direction-p dir))
-             (has-ts-motion (loop for e in momentum-events
-                                  thereis (find (cdr e) '(:glide :brake))))
-             (turning (abs (signed-total-turning pts)))
-             (pl (path-length pts))
-             (mom-thresh (if relaxed *arc-glide-min-turning* *diagonal-arc-min-turning*)))
-        (when (and has-ts-motion
-                   (>= turning mom-thresh)
-                   (< turning *arc-min-turning*)
-                   (>= pl *arc-min-length*))
-          (return-from classify
-            (list (make-instance 'arc :points pts
-                                 :direction (chord-direction pts)
-                                 :orientation (if (plusp (signed-total-turning pts)) :cw :ccw))))))
+       (let* ((dir (chord-direction pts))
+              (relaxed (cardinal-direction-p dir))
+              (has-ts-motion (loop for e in momentum-events
+                                   thereis (find (cdr e) '(:glide :brake))))
+              (stheta (signed-total-turning pts))
+              (turning (abs stheta))
+              (pl (path-length pts))
+              (mom-thresh (if relaxed *arc-glide-min-turning* *diagonal-arc-min-turning*)))
+         (when (and has-ts-motion
+                    (>= turning mom-thresh)
+                    (< turning *arc-min-turning*)
+                    (>= pl *arc-min-length*))
+           (return-from classify
+             (list (make-instance 'arc :points pts
+                                  :direction (rotate-dir dir (if (plusp stheta) -2 2))
+                                  :orientation (if (plusp stheta) :cw :ccw))))))
       (or (try-whole-stroke pts pts-sharp momentum-events)
           (classify-segments pts pts-sharp scale momentum-events)))))
 

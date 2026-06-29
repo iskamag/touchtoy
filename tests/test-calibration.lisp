@@ -141,9 +141,9 @@
 
 (cal line-e-hs (20) "LINE E HALF-SCRATCH")
 (cal corner-se-hs (21) "CORNER SE HALF-SCRATCH")
-(cal corner-se-scratch (22) "ARC NE CCW SCRATCH")
+(cal corner-se-scratch (22) "ARC SE CCW SCRATCH")
 (cal corner-ne-scratch (23) "CORNER NE SCRATCH")
-(cal corner-nw-scratch (24) "ARC SW CCW SCRATCH")
+(cal corner-nw-scratch (24) "ARC NW CCW SCRATCH")
 (cal line-e-scratch-line-e (25) "LINE E SCRATCH LINE E")
 (cal line-e-line-n (26) "LINE E LINE N")
 (cal line-e-corner-ne (27) "LINE E CORNER NE")

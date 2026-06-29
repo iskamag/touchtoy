@@ -36,7 +36,10 @@
 (defmethod gesture->string ((g line))
   (format nil "LINE ~A" (line-direction g)))
 (defmethod gesture->string ((g corner))
-  (format nil "CORNER ~A" (corner-direction g)))
+  (let ((ori (corner-orientation g)))
+    (if ori
+        (format nil "CORNER ~A ~A" (corner-direction g) ori)
+        (format nil "CORNER ~A" (corner-direction g)))))
 (defmethod gesture->string ((g circle))
   (format nil "CIRCLE ~A" (circle-orientation g)))
 (defmethod gesture->string ((g diagonal-line))

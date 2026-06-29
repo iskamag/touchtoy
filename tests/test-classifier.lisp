@@ -32,7 +32,7 @@
      ;; --- primitives ---
      :line-e   (loop for i from 0 below 50 collect (pt (+ 100 (* i 4d0)) 200))
      :line-n   (loop for i from 0 below 50 collect (pt 300 (- 500 (* i 4d0))))
-     :diag-ne  (loop for i from 0 below 50 collect (pt (+ 100 (* i 4d0)) (- 500 (* i 4d0))))
+      :diag-ne  (loop for i from 0 below 90 collect (pt (+ 100 (* i 4d0)) (- 500 (* i 4d0))))
      ;; a real quarter-circle arc => corner (its chord is diagonal)
      :corner   (arc cx cy r 0d0 (* 0.5d0 pi) 50)
      :circle      (arc cx cy r 0d0 (* 2d0 pi) 70)
