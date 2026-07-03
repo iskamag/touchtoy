@@ -1,50 +1,42 @@
 (in-package #:touchtoy-morphic)
 
 ;;; ============================================================
-;;; text-morph — a string rendered as a morph.
+;;; text-morph — a string rendered as a morph, via Trial's built-in
+;;; ASCII bitmap font (the trial:ascii asset + print-ascii-text VAO
+;;; baking that debug-text uses). We subclass debug-text for the font
+;;; machinery and GL-MORPH so the morph's BOUNDS positions it through
+;;; the standard apply-transforms pipeline.
 ;;;
-;;; CUT 1 SCOPE: ASCII, monospace, via Trial's built-in ASCII bitmap
-;;; font (debug-text approach). This keeps the dep surface small and
-;;; the text path entirely within our own morph framework (no Alloy).
+;;; CUT 1 SCOPE: ASCII, monospace 9x17 glyphs (the trial:ascii atlas).
 ;;; The slot shape is forward-compatible with an MSDF/Unicode upgrade
-;;; later: FONT-SIZE, FOREGROUND, the string itself.
+;;; later (FONT-SIZE, FOREGROUND, the string). ASCII is fine for labels
+;;; / inspector / transcript while the system is being built.
 ;;; ============================================================
 
-(define-shader-entity text-morph (vertex-entity colored-entity
-                                  standalone-shader-entity gl-morph)
-  ((text :initarg :text :initform "" :accessor text)
-   (font-size :initarg :font-size :initform 17.0 :accessor font-size)
-   ;; FOREGROUND aliases the inherited COLOR slot (which feeds objectcolor).
-   (color :initarg :foreground :initform (vec 1 1 1 1))
-   (background :initarg :background :initform (vec 0 0 0 0) :accessor background)
-   (vertex-array :initform nil :accessor vertex-array)
-   ;; cache key to know when to rebuild the glyph VAO
-   (%cached-text :initform nil :accessor %cached-text)
-   (%cached-size :initform nil :accessor %cached-size))
-  (:default-initargs :bounds (make-rect 0 0 100 20))
-  (:documentation "A string of text. CUT 1: ASCII bitmap glyphs (stub — for now
-  renders as a solid foreground-colored rect; glyph baking is cut 2)."))
+(define-shader-entity text-morph (trial:debug-text gl-morph)
+  ()
+  (:default-initargs :bounds (make-rect 0 0 100 20)
+                     :foreground (vec 1 1 1 1))
+  (:documentation "A string of text. CUT 1: ASCII bitmap glyphs (9x17) via
+  the trial:ascii asset. Inherits TEXT/FONT-SIZE/FOREGROUND/BACKGROUND from
+  debug-text; the morph's BOUNDS position it through apply-transforms."))
 
-;; FOREGROUND aliases the inherited COLOR slot, like FILL on sdf-shape.
-(defmethod foreground ((m text-morph)) (trial:color m))
-(defmethod (setf foreground) (new-fg (m text-morph)) (setf (trial:color m) new-fg))
-
-(defmethod (setf text) :after (new-text (m text-morph))
-  (declare (ignore new-text))
-  (mark-dirty m))
-
-(defmethod (setf font-size) :after (new-size (m text-morph))
-  (declare (ignore new-size))
-  (mark-dirty m))
+;; debug-text is a located-entity, so Trial's own transformed-entity path
+;; would also try to position it from its LOCATION slot. Our GL-MORPH
+;; apply-transforms already drives the model-matrix from BOUNDS, so neutral
+;; the location (keep it at origin; GL-MORPH's translate is what matters).
+(defmethod shared-initialize :after ((m text-morph) slots &key)
+  (declare (ignore slots))
+  ;; build the glyph VAO + bake the current text (debug-text lazily does
+  ;; this in its own shared-initialize when vertex-array is unbound).
+  (unless (slot-boundp m 'trial::vertex-array)
+    (setf (trial:text m) (trial:text m))))
 
 (defmethod paint-on ((m text-morph) (c canvas))
+  ;; font-size isn't exported by trial; read the slot directly for the
+  ;; (backend-neutral) recording canvas. The live GL path uses debug-text's
+  ;; own font-size handling.
   (let ((b (bounds m)))
-    (fill-text c (rect-x b) (rect-y b) (text m)
-               :fill (foreground m) :font-size (font-size m))))
-
-;;; NOTE: full glyph-baking + VAO building for the live GL path is
-;;; deferred (cut 2). For cut 1 the text morph renders as a plain filled
-;;; rect in its foreground color — positioned correctly via GL-MORPH's
-;;; apply-transforms, colored via colored-entity's objectcolor wiring.
-;;; The recording-canvas path (paint-on) is the source of truth for
-;;; export/headless.
+    (fill-text c (rect-x b) (rect-y b) (trial:text m)
+               :fill (trial:foreground m)
+               :font-size (slot-value m 'trial::font-size))))

@@ -1,6 +1,8 @@
 (defpackage #:touchtoy-morphic
   (:nicknames #:morph)
   (:use #:cl+trial)
+  (:local-nicknames (#:tt #:touchtoy)
+                    (#:v #:org.shirakumo.verbose))
   ;; closer-mop for runtime slot introspection (the inspector)
   (:import-from #:c2mop #:class-slots #:slot-definition-name
                 #:standard-effective-slot-definition)
@@ -60,5 +62,7 @@
            #:trace-ray #:smin #:smax)
   ;; --- host ---
   (:export #:launch #:launch-mouse)
+  ;; --- listener / workspace ---
+  (:export #:eval-in-world #:transcript-add #:*transcript*)
   ;; --- runtime globals for the listener/REPL ---
   (:export #:*world* #:*selected*))

@@ -14,6 +14,8 @@
 ;;; ============================================================
 
 (defvar *halo-active* nil "The current halo-morph, if any, on the world.")
+(defvar *halo-drag-handle* nil
+  "The handle-morph currently being dragged (mouse path), or nil.")
 
 (defclass halo-morph (background-morph)
   ((target :initarg :target :accessor halo-target)
@@ -31,35 +33,27 @@
   :inspect :dismiss."))
 
 (defmethod pointer-down ((h handle-morph) (event pointer-event))
-  ;; Grab the handle: act on the target according to role, then the halo
-  ;; handles subsequent drag-move events until pointer-up.
+  "Mouse path: a handle press starts a drag of that handle (the world's
+  pointer-move then drives %HALO-DRAG until pointer-up). Inspect/dismiss
+  act immediately."
   (let* ((halo (handle-halo h))
          (target (halo-target halo))
          (role (handle-role h)))
     (case role
-      (:dismiss (dismiss-halo halo))
+      (:dismiss (dismiss-halo))
       (:inspect (inspect-morph target))
-      (:move  ; mark this handle as the drag source; world tracks pointer-move
-       (setf (gethash :drag-handle *halo-active*) h))
-      (:resize
-       (setf (gethash :drag-handle *halo-active*) h))
-      (:rotate
-       (setf (gethash :drag-handle *halo-active*) h))))
-  ;; don't bubble — we consumed the event
-  (when nil (call-next-method)))
+      ((:move :resize :rotate)
+       (setf *halo-drag-handle* h)))))
 
 (defun show-halo-for (target-morph)
-  "Wrap TARGET-MORPH in a halo (or refresh the existing one). The halo is
-  added to TARGET-MORPH's owner so it shares the target's coord space."
+  "Wrap TARGET-MORPH in a halo. The halo is added to TARGET-MORPH's owner so
+  it shares the target's coord space. Returns the halo."
   (dismiss-halo)
   (let* ((owner (or (owner target-morph) target-morph))
          (halo (make-instance 'halo-morph :target target-morph)))
     (setf (fill halo) (vec 0 0 0 0))   ; halo itself is transparent
-    ;; create handles around the target's bounds
-    (dolist (spec '((:move . :top-left) (:resize . :bottom-right)
-                    (:rotate . :top-right) (:inspect . :bottom-left)
-                    (:dismiss . :center)))
-      (let ((h (make-instance 'handle-morph :role (car spec) :halo halo)))
+    (dolist (role '(:move :resize :rotate :inspect :dismiss))
+      (let ((h (make-instance 'handle-morph :role role :halo halo)))
         (push h (halo-handles halo))
         (add-submorph halo h)))
     (add-submorph owner halo)
@@ -72,16 +66,15 @@
   (when halo
     (remove-from-owner halo)
     (when (eq *halo-active* halo)
-      (setf *halo-active* nil))))
+      (setf *halo-active* nil
+            *halo-drag-handle* nil))))
 
 (defun position-halo (halo)
-  "Place the halo and its handles around the target's current bounds.
-  Called each frame (or on target change) so the halo tracks the target."
+  "Place the halo's handles around the target's current bounds. Call after
+  the target moves/resizes/rotates so the halo tracks it."
   (let* ((target (halo-target halo))
          (tb (bounds target)))
-    ;; halo bounds = same as target (it's an invisible overlay)
     (setf (bounds halo) (copy-rect tb))
-    ;; distribute handles to corners/edges
     (loop for handle in (halo-handles halo)
           for role = (handle-role handle)
           do (let ((px (ecase role
@@ -104,26 +97,33 @@
   (show-halo-for morph))
 
 (defun %halo-drag (event)
-  "Called by the world on pointer-move while a halo drag handle is active.
-  Mutates the halo's target according to the dragging handle's role."
-  (when (hash-table-p *halo-active*)
-    (let ((h (gethash :drag-handle *halo-active*)))
-      (when h
-        (let* ((halo (handle-halo h))
-               (target (halo-target halo))
-               (pos (pointer-event-position event))
-               (b (bounds target)))
-          (case (handle-role h)
-            (:move
-             (incf (rect-x b) 0)   ; world updates last-pointer; real delta done there
-             )
-            (:resize
-             (setf (rect-w b) (max 8.0 (- (vx pos) (rect-x b)))
-                   (rect-h b) (max 8.0 (- (vy pos) (rect-y b)))))
-            (:rotate
-             (let ((cx (+ (rect-x b) (* 0.5 (rect-w b))))
-                   (cy (+ (rect-y b) (* 0.5 (rect-h b)))))
-               (setf (transform-rotate (transform target))
-                     (atan (- (vy pos) cy) (- (vx pos) cx))))))
-          (position-halo halo)
-          (mark-dirty target))))))
+  "Drive the active halo's drag: move/resize/rotate its target to follow
+  EVENT's position, depending on the dragging handle's role. Called by the
+  world on pointer-move (mouse handle drag) and by dispatch-drag (gesture)."
+  (let ((h *halo-drag-handle*))
+    (when (and h (halo-active-p))
+      (let* ((halo (handle-halo h))
+             (target (halo-target halo))
+             (pos (pointer-event-position event))
+             (b (bounds target)))
+        (case (handle-role h)
+          (:move
+           ;; move the target so its top-left follows the pointer (the world
+           ;; passes absolute positions; we translate to keep the grab offset
+           ;; small — simple follow for cut 1).
+           (setf (rect-x b) (vx pos)
+                 (rect-y b) (vy pos)))
+          (:resize
+           (setf (rect-w b) (max 8.0 (- (vx pos) (rect-x b)))
+                 (rect-h b) (max 8.0 (- (vy pos) (rect-y b)))))
+          (:rotate
+           (let ((cx (+ (rect-x b) (* 0.5 (rect-w b))))
+                 (cy (+ (rect-y b) (* 0.5 (rect-h b)))))
+             (setf (transform-rotate (morph-transform target))
+                   (atan (- (vy pos) cy) (- (vx pos) cx))))))
+        (position-halo halo)
+        (mark-dirty target)))))
+
+(defun halo-active-p ()
+  "Is a halo currently shown?"
+  (and (boundp '*halo-active*) *halo-active*))

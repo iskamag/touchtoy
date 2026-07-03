@@ -1,92 +1,189 @@
 (in-package #:touchtoy-morphic)
 
 ;;; ============================================================
-;;; The world — the root morph + the Trial scene that hosts it.
+;;; The world — the root morph + the Trial scene host + the input
+;;; bridge from the touchtoy gesture capture engine.
 ;;;
-;;; The world is a GL-BACKGROUND-MORPH (so it paints a backdrop) plus
-;;; a container for the user's morphs. It bridges the touchtoy gesture
-;;; capture engine into morphic pointer events: a touchpad/mouse
-;;; gesture becomes a (pointer-down/move/up) event on the frontmost
-;;; morph under the pointer; alt-click / a meta-gesture opens a halo.
+;;; WORLD-MORPH is a GL-BACKGROUND-MORPH (backdrop) AND a Trial LISTENER,
+;;; so it receives TICK + mouse events. It owns a touchtoy INPUT-SESSION
+;;; configured with an ON-RESOLVE callback that turns resolved gesture
+;;; tokens into morphic pointer events (a purely gesture-based input
+;;; model: dots -> taps, lines -> drags, scratches/circles -> semantic
+;;; events). On each TICK it pumps the touchpad (if present); if there
+;;; is none, mouse events feed the same session as the fallback finger.
+;;;
+;;; Coordinate convention: the capture engine and morph bounds are both
+;;; +Y DOWN, top-left origin. Trial's mouse positions are +Y UP, so we
+;;; flip on the way into the session; dispatch happens in morph (y-down)
+;;; space, matching BOUNDS.
 ;;;
 ;;; Runtime globals for the listener/REPL:
 ;;;   *WORLD*     — the active world-morph
-;;;   *SELECTED*  — the morph currently under a halo (or nil)
+;;;   *SELECTED*  — the morph currently wrapped by a halo (or nil)
 ;;; ============================================================
 
-;;; *WORLD* and *SELECTED* are defined in morph.lisp (they're referenced
-;;; by the listener, which loads before this file).
+;;; *WORLD* and *SELECTED* are defined in morph.lisp (the listener, which
+;;; loads before this file, references them).
 
-(define-shader-entity world-morph (gl-background-morph)
-  ((last-pointer :accessor world-last-pointer :initform (vec 0 0)))
+(declaim (inline df us))
+(defun df (x) (coerce x 'double-float))
+(defun us () (floor (* 1000000 (/ (get-internal-real-time)
+                                  internal-time-units-per-second))))
+
+(define-shader-entity world-morph (gl-background-morph listener)
+  ((session :accessor world-session :initform nil)
+   (touchpad :accessor world-touchpad :initform nil)
+   (last-pointer :accessor world-last-pointer :initform (vec 0 0))
+   ;; gesture->pointer state
+   (pointer-down-p :accessor world-pointer-down-p :initform nil)
+   (drag-target :accessor world-drag-target :initform nil))
   (:default-initargs :bounds (make-rect 0 0 960 600)
                      :fill (vec 0.12 0.12 0.16 1.0))
   (:documentation "The root morph of a morphic world. Hosts user morphs and
-  bridges pointer/gesture events from the touchtoy capture engine."))
+  bridges the touchtoy gesture capture engine into morphic pointer events.
+  Purely gesture-based: the touchpad is primary, mouse is the fallback."))
 
-;;; --- pointer dispatch --------------------------------------
+(defmethod initialize-instance :after ((w world-morph) &key
+                                       (try-touchpad t) (touchpad-grab t))
+  ;; Wire the capture session: every resolved gesture group becomes morphic
+  ;; pointer/semantic events via DISPATCH-FROM-GESTURES below.
+  (setf (world-session w)
+        (tt:make-input-session
+         :width (truncate (rect-w (bounds w)))
+         :height (truncate (rect-h (bounds w)))
+         :on-resolve (lambda (tokens mod-state)
+                       (dispatch-from-gestures w tokens mod-state))))
+  (when try-touchpad
+    (let ((path (tt:find-touchpad)))
+      (when path
+        (handler-case
+            (setf (world-touchpad w)
+                  (tt:make-touchpad-source path (world-session w)
+                                           (truncate (rect-w (bounds w)))
+                                           (truncate (rect-h (bounds w)))
+                                           :grab touchpad-grab))
+          (error (c)
+            (v:info :morphic "touchpad ~a open failed (~a); mouse fallback" path c)))))))
 
-(defun dispatch-pointer-down (world x y &key (button :left) (modifiers nil))
-  "Find the frontmost submorph at world (X,Y) and send it a pointer-down.
-  Alt-click (a meta event) opens a halo on the target instead."
-  (setf (world-last-pointer world) (vec x y))
-  (let ((target (frontmost-at world x y)))
-    (cond
-      ((find :alt modifiers)
-       ;; meta-click: open a halo on the morph under the pointer
-       (setf *selected* target)
-       (show-halo-for target))
-      (t
-       (let ((event (make-instance 'pointer-event
-                                   :position (vec x y)
-                                   :button button :modifiers modifiers)))
-         (handle target event))))
-    world))
+(defmethod trial:finalize :before ((w world-morph))
+  (when (world-touchpad w)
+    (ignore-errors (tt:close-touchpad (world-touchpad w)))))
 
-(defun dispatch-pointer-move (world x y)
-  (setf (world-last-pointer world) (vec x y))
-  ;; if a halo drag is active, let it move/resize/rotate its target
-  (when (hash-table-p *halo-active*)
-    (%halo-drag (make-instance 'pointer-event :position (vec x y))))
-  world)
+;;; --- Trial event handlers ----------------------------------
 
-(defun dispatch-pointer-up (world x y &key (button :left) (modifiers nil))
-  (setf (world-last-pointer world) (vec x y))
-  ;; clear any active halo drag
-  (when (hash-table-p *halo-active*)
-    (remhash :drag-handle *halo-active*))
-  (let ((event (make-instance 'pointer-event
-                              :position (vec x y)
-                              :button button :modifiers modifiers)))
-    (handle (frontmost-at world x y) event))
-  world)
+(define-handler (world-morph tick) (dt)
+  ;; Pump the touchpad each frame; the session resolves strokes and fires
+  ;; ON-RESOLVE (-> DISPATCH-FROM-GESTURES) when a group completes.
+  (when (world-touchpad world-morph)
+    (ignore-errors (tt:pump-touchpad (world-touchpad world-morph))))
+  ;; Resolve any grace-timed group even without new events:
+  (tt:maybe-emit (world-session world-morph) (us)))
 
-;;; --- gesture → pointer bridge ------------------------------
+;;; Mouse fallback: feed Trial's mouse (y-up) into the session as the
+;;; :MOUSE "finger" (y-down). The session then classifies and resolves
+;;; exactly as a touchpad stroke would.
+(define-handler (world-morph mouse-press) (button pos)
+  (declare (ignore button))
+  (let ((x (df (vx pos)))
+        (y (df (- (rect-h (bounds world-morph)) (vy pos)))))
+    (setf (world-last-pointer world-morph) (vec x y))
+    (tt:handle-down (world-session world-morph) :mouse x y (us))))
+
+(define-handler (world-morph mouse-move) (pos)
+  (let ((x (df (vx pos)))
+        (y (df (- (rect-h (bounds world-morph)) (vy pos)))))
+    (setf (world-last-pointer world-morph) (vec x y))
+    (tt:handle-move (world-session world-morph) :mouse x y (us))))
+
+(define-handler (world-morph mouse-release) (button pos)
+  (declare (ignore button))
+  (let ((x (df (vx pos)))
+        (y (df (- (rect-h (bounds world-morph)) (vy pos)))))
+    (setf (world-last-pointer world-morph) (vec x y))
+    (tt:handle-up (world-session world-morph) :mouse x y (us))))
+
+;;; --- gesture -> morphic pointer / semantic events ----------
 ;;;
-;;; The touchtoy capture engine resolves raw finger strokes into gesture
-;;; tokens via ON-RESOLVE. For cut 1 we map the simplest cases: a moving
-;;; finger = pointer-move; finger-down at a zoned dot = pointer-down on
-;;; the morph under it. (A richer mapping — gestures as high-level morph
-;;; events — is cut 2.) For the mouse fallback, mouse events map directly.
+;;; A purely gesture-based mapping. The classic direct-manipulation
+;;; primitives:
+;;;   :dot      a tap (down + up at one point) -> selects / activates
+;;;   :line     a drag (down at from, move to to) -> moves the target
+;;;   :scratch  dismiss the current halo / cancel
+;;;   :circle   reset / "home" gesture
+;;; A meta tap (alt held on mouse, or a :modifier in the modulator state)
+;;; opens a halo on the morph under the pointer instead of activating it.
 
-(defun make-world-gesture-callback (world)
-  "Build an ON-RESOLVE callback for a touchtoy input-session that turns
-  resolved gesture tokens into morphic pointer events on WORLD."
-  (lambda (tokens mod-state)
-    (declare (ignore mod-state))
-    (let ((lp (world-last-pointer world)))
-      (dolist (tok tokens)
-        (case (gesture-kind tok)
-          (:dot
+(defun meta-p (mod-state)
+  "Is this a meta (halo-invoking) gesture? Cut 1: any held modulator finger."
+  (and mod-state (plusp (getf mod-state :finger-count 0))))
+
+(defun dispatch-from-gestures (world tokens mod-state)
+  "Turn a resolved gesture group into morphic events. Position-bearing
+  tokens carry world coords (y-down, matching morph bounds)."
+  (let ((meta (meta-p mod-state))
+        (lp (world-last-pointer world)))
+    (dolist (tok tokens)
+      (let ((kind (gesture-kind tok)))
+        (cond
+          ;; a tap: down then up at the token's point
+          ((eq kind :dot)
            (let* ((p (first (gesture-points tok)))
                   (x (if p (point-x p) (vx lp)))
                   (y (if p (point-y p) (vy lp))))
-             (dispatch-pointer-down world x y)))
-          (:line
-           ;; a line = a drag; begin at its from, end at its to
-           (dispatch-pointer-down world
-                                  (point-x (gesture-from tok))
-                                  (point-y (gesture-from tok)))
-           (dispatch-pointer-up world
-                                (point-x (gesture-to tok))
-                                (point-y (gesture-to tok)))))))))
+             (dispatch-tap world x y meta)))
+          ;; a line: a drag from -> to (move/resize via halo if active)
+          ((eq kind :line)
+           (let ((x0 (point-x (gesture-from tok))) (y0 (point-y (gesture-from tok)))
+                 (x1 (point-x (gesture-to tok)))   (y1 (point-y (gesture-to tok))))
+             (dispatch-drag world x0 y0 x1 y1)))
+          ;; a scratch: cancel/dismiss
+          ((eq kind :scratch)
+           (dismiss-halo))
+          ((eq kind :circle)
+           (on-circle-gesture world))
+          ((eq kind :modifier) nil))))))
+
+(defun dispatch-tap (world x y meta)
+  "A tap at (X,Y): with META, open a halo on the morph there; otherwise
+  send a pointer-down+up to the frontmost morph."
+  (let ((target (frontmost-at world x y)))
+    (cond
+      (meta
+       (setf *selected* target)
+       (show-halo-for target))
+      (t
+       (let ((event (make-instance 'pointer-event :position (vec x y)
+                                   :button :left :modifiers (when meta '(:alt)))))
+         (handle target event)
+         (handle target event))))))
+
+(defun dispatch-drag (world x0 y0 x1 y1)
+  "A drag: if a halo is active, move/resize its target (defaulting to a move
+  if no specific handle was grabbed); else drag-move the frontmost morph
+  under (X0,Y0)."
+  (cond
+    ((halo-active-p)
+     ;; gesture path: if no handle was grabbed (mouse path sets the handle),
+     ;; treat the drag as a move of the halo's target.
+     (unless *halo-drag-handle*
+       (setf *halo-drag-handle*
+             (find :move (halo-handles *halo-active*) :key #'handle-role)))
+     (%halo-drag (make-instance 'pointer-event :position (vec x1 y1))))
+    (t
+     (let ((target (frontmost-at world x0 y0)))
+       (when target
+         (let ((dx (- x1 x0)) (dy (- y1 y0)))
+           (incf (rect-x (bounds target)) dx)
+           (incf (rect-y (bounds target)) dy)
+           (mark-dirty target))
+         (setf (world-drag-target world) target))))))
+
+(defun on-circle-gesture (world)
+  "Circle = home/reset: clear the halo + selection."
+  (dismiss-halo)
+  (setf *selected* nil))
+
+(defun halo-active-p ()
+  "Is a halo currently shown? (halo.lisp stores the active halo in
+  *HALO-ACTIVE*; it may be a halo-morph or, during a drag, a hash table.)"
+  (and (boundp '*halo-active*) *halo-active*))

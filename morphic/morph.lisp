@@ -64,15 +64,22 @@
   (setf (dirty-p m) nil))
 
 ;;; --- tree operations ---------------------------------------
+;;;
+;;; ADD-SUBMORPH / REMOVE-SUBMORPH are generic so :after methods can hook
+;;; them (the GL-MORPH scene-sync at the bottom of this file).
 
-(defun add-submorph (parent child &key (index nil indexp))
-  "Insert CHILD into PARENT's submorphs (front = start of list = drawn first;
-  back = end = drawn last/on top). Reparents CHILD from any previous owner.
-  Returns CHILD."
+(defgeneric add-submorph (parent child &key &allow-other-keys)
+  (:documentation "Insert CHILD into PARENT's submorphs (front = start of list
+  = drawn first; back = end = drawn last/on top). Reparents CHILD from any
+  previous owner. Returns CHILD."))
+
+(defgeneric remove-submorph (parent child)
+  (:documentation "Remove CHILD from PARENT. Returns CHILD (or NIL)."))
+
+(defmethod add-submorph ((parent morph-mixin) (child morph-mixin) &key (index nil indexp))
   (when (owner child) (remove-from-owner child))
   (let ((subs (submorphs parent)))
     (cond ((and indexp index (plusp index))
-           ;; insert at INDEX: splice into the list non-destructively
            (let* ((n (min index (length subs)))
                   (tail (nthcdr (1- n) subs)))
              (setf (cdr tail) (cons child (cdr tail)))))
@@ -84,8 +91,7 @@
   (mark-dirty parent)
   child)
 
-(defun remove-submorph (parent child)
-  "Remove CHILD from PARENT. Returns CHILD (or NIL if it wasn't there)."
+(defmethod remove-submorph ((parent morph-mixin) (child morph-mixin))
   (setf (submorphs parent) (delete child (submorphs parent)))
   (when (eq (owner child) parent) (setf (owner child) nil))
   (mark-dirty parent)
@@ -221,4 +227,31 @@
     (unless (zerop (transform-rotate af))
       (trial:rotate-by 0.0 0.0 1.0 (- (transform-rotate af)) (model-matrix)))
     (trial:scale-by sx sy 1.0 (model-matrix))))
+
+;;; --- morph-tree <-> Trial-scene sync -----------------------
+;;;
+;;; The morph tree (owner/submorphs) and the Trial scene (container/enter)
+;;; are two views of the same display tree. GL-MORPHS render only if they
+;;; are ENTERed into the Trial scene the render-pass draws. So when a
+;;; gl-morph joins a tree whose root is in a scene, we also enter it into
+;;; that scene; on removal we leave. Non-GL morphs (pure layouts) are
+;;; skipped — they don't render directly. (Defined here, after GL-MORPH,
+;;; so the specializer class exists.)
+
+(defun %scene-of (morph)
+  "Walk owners to find the Trial scene this morph ultimately lives in (or NIL
+  if the root isn't in a scene)."
+  (loop for m = morph then (owner m)
+        when (null m) return nil
+        when (and (typep m 'trial:entity) (trial:container m))
+          return (trial:scene m)))
+
+(defmethod add-submorph :after (parent (child gl-morph) &key &allow-other-keys)
+  (let ((scene (%scene-of child)))
+    (when (and scene (typep child 'trial:entity) (not (trial:container child)))
+      (trial:enter child scene))))
+
+(defmethod remove-submorph :after (parent (child gl-morph))
+  (when (and (typep child 'trial:entity) (trial:container child))
+    (trial:leave child (trial:container child))))
 

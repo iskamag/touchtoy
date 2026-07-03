@@ -24,21 +24,43 @@
   (:documentation "A column-layout of slot-editor-morphs for TARGET's slots.
   Edits write back via (setf slot-value). Built entirely from morphs."))
 
+(defvar *inspector-panel* nil
+  "The current on-screen inspector text-morph, if any. A single text-morph
+  for cut 1; the rich multi-morph column-layout panel is cut 2.")
+
 (defun inspect-morph (morph)
-  "Open (or refresh) an inspector on MORPH. CUT 1: returns the inspector
-  morph (the world is responsible for placing it on screen) and prints a
-  textual dump of the slots so it's usable before the live panel is wired."
-  (let ((insp (make-instance 'inspector-morph :target morph)))
-    (build-inspector insp)
-    (format t "~&=== inspector: ~a ===~%" (class-name (class-of morph)))
-    (dolist (child (submorphs insp))
-      (when (typep child 'slot-editor-morph)
-        (let ((name (slot-editor-slot-name child)))
-          (format t "~&  ~a = ~a~%" name
-                  (if (slot-boundp morph name)
-                      (slot-value morph name)
-                      "<<unbound>>")))))
-    insp))
+  "Open an inspector on MORPH. CUT 1: renders as a single text-morph panel
+  (top-right of the world) listing the target's class + bound slots, added
+  to the world so it's visible. The rich column-layout version
+  (INSPECTOR-MORPH + slot-editors) is built by BUILD-INSPECTOR but isn't
+  wired into the GL render path yet (cut 2: needs layout morphs to render).
+  Also prints the dump to *TERMINAL* / the REPL for live use."
+  (setf *selected* morph)
+  (let ((lines (list (format nil "~a" (class-name (class-of morph))))))
+    (dolist (sd (c2mop:class-slots (class-of morph)))
+      (let ((name (c2mop:slot-definition-name sd)))
+        (when (slot-exists-p morph name)
+          (push (format nil "  ~a = ~a" name
+                        (if (slot-boundp morph name)
+                            (slot-value morph name)
+                            "<<unbound>>"))
+                lines))))
+    (let ((dump (apply #'concatenate 'string
+                       (mapcar (lambda (l) (format nil "~a~%" l))
+                               (nreverse lines)))))
+      ;; REPL echo for live use
+      (format t "~&=== inspector ===~%~a" dump)
+      ;; visible panel: a text-morph in the world, top-right
+      (when *world*
+        (cond (*inspector-panel*
+               (setf (trial:text *inspector-panel*) dump))
+              (t
+               (setf *inspector-panel*
+                     (make-instance 'text-morph :text dump
+                                    :bounds (make-rect 600 20 340 260)
+                                    :foreground (vec 0.9 0.9 0.7 1)))
+               (add-submorph *world* *inspector-panel*)))))
+    morph))
 
 (defun build-inspector (inspector)
   "Populate INSPECTOR with a slot-editor-morph per bound slot of its target."

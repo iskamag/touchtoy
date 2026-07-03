@@ -42,7 +42,12 @@
     (add-submorph world label)
     (enter world scene)
     (setf (main-world main) world)
-    (setf *world* world))
+    (setf *world* world)
+    ;; seed the transcript so the user sees how to drive the world.
+    (transcript-add "touchtoy-morphic ready.")
+    (transcript-add "gesture: dot=tap  line=drag  scratch=dismiss-halo  circle=reset")
+    (transcript-add "meta (held finger + tap) opens a halo; inspect handle -> inspector.")
+    (transcript-add "from the REPL: (morph:eval-in-world '(inspect-morph (first (submorphs *world*))))"))
   scene)
 
 (defun launch (&rest args)
