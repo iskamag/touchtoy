@@ -16,6 +16,9 @@
                        :title "touchtoy-morphic" :width 960 :height 600)))
 
 (defmethod setup-scene ((main morphic-main) scene)
+  ;; Repair Trial's event pools (stale FASL issue — class redefinition
+  ;; fires required-slot initforms for pooled instances).
+  (repair-event-pools)
   ;; 2D pixel-space camera (origin bottom-left, 1 unit = 1 px).
   (enter (make-instance 'trial:2d-camera) scene)
   (enter (make-instance 'trial:render-pass) scene)
@@ -36,11 +39,11 @@
                                :text "alt-click a shape for its halo"
                                :bounds (make-rect 60 30 400 24)
                                :foreground (vec 0.8 0.8 0.85 1.0))))
+    (enter world scene)
     (add-submorph world r1)
     (add-submorph world r2)
     (add-submorph world e1)
     (add-submorph world label)
-    (enter world scene)
     (setf (main-world main) world)
     (setf *world* world)
     ;; seed the transcript so the user sees how to drive the world.
@@ -53,6 +56,12 @@
 (defun launch (&rest args)
   "Launch the morphic world window (mouse-fallback). Apply ARGS to TRIAL:LAUNCH."
   (apply #'trial:launch 'morphic-main args))
+
+(defmethod trial:setup-scene :after ((main morphic-main) (scene trial:scene))
+  "Install the world event handler AFTER the controller has been added
+  (Trial's setup-scene :after for main adds the controller)."
+  (when (main-world main)
+    (install-world-handler (main-world main) scene)))
 
 (defun launch-mouse (&rest args)
   "Alias for LAUNCH (mouse fallback). Touchpad support is cut 2."

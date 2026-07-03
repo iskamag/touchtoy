@@ -27,7 +27,7 @@
 ;;; COLOR slot inherited from colored-entity (which already feeds the
 ;;; objectcolor uniform via colored-entity's own update-uniforms path).
 
-(define-shader-entity sdf-shape (vertex-entity colored-entity standalone-shader-entity gl-morph)
+(define-shader-entity sdf-shape (vertex-entity colored-entity gl-morph)
   ((vertex-array :initform (// 'trial 'unit-square))
    (color :initarg :fill :initform (vec 0.8 0.8 0.8 1.0))
    (corner-radius :initarg :corner-radius :initform 0.0 :accessor corner-radius)
@@ -49,33 +49,50 @@
 (defmethod update-uniforms :after ((s sdf-shape) program)
   (setf (uniform program "morph_corner_radius") (corner-radius s))
   (setf (uniform program "morph_stroke_width") (stroke-width s))
-  (setf (uniform program "morph_stroke_color") (stroke-color s)))
+  (setf (uniform program "morph_stroke_color") (stroke-color s))
+  (setf (uniform program "morph_shape_kind")
+        (if (typep s 'ellipse-morph) 1 0)))
 
-;; The SDF fragment shader. The unit quad spans [-0.5,0.5] in local xy;
-;; we compute the rounded-box SDF in that space and color inside. AA via
-;; fwidth; stroke band optional. (objectcolor comes from colored-entity.)
+;; The SDF shaders. The unit quad spans [-0.5,0.5] in local xy; we
+;; evaluate shape SDFs in that space for anti-aliasing via fwidth. Stroke
+;; band is optional. `objectcolor' is declared and set by colored-entity.
+;; No `standalone-shader-entity': we use @after/@around qualifiers to plug
+;; into Trial's class-shader composition without replacing the whole
+;; vertex/fragment pipeline.
+
+(define-class-shader (sdf-shape :vertex-shader)
+  "out vec2 v_local_position;
+
+   void main@after(){
+     v_local_position = position.xy;
+   }")
+
 (define-class-shader (sdf-shape :fragment-shader)
   "uniform vec4 objectcolor;
    uniform float morph_corner_radius;
    uniform float morph_stroke_width;
    uniform vec4  morph_stroke_color;
-   in vec3 v_world_position;
-   out vec4 color;
+   uniform int   morph_shape_kind;
+   in vec2 v_local_position;
 
    float sdfRoundedBox(vec2 p, vec2 half_ext, float r){
      vec2 q = abs(p) - half_ext + r;
-     return length(max(q,0.0)) + min(max(q.x,q.y),0.0) - r;
+     return length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - r;
    }
 
-   void main(){
-     maybe_call_next_method();
-     float d = sdfRoundedBox(v_world_position.xy, vec2(0.5),
-                             clamp(morph_corner_radius,0.0,0.5));
+   void main@around(){
+     float d;
+     if (morph_shape_kind == 1){
+       d = length(v_local_position) - 0.5;
+     } else {
+       d = sdfRoundedBox(v_local_position, vec2(0.5),
+                         clamp(morph_corner_radius, 0.0, 0.5));
+     }
      float aa = fwidth(d);
      float alpha = 1.0 - smoothstep(-aa, aa, d);
      if (morph_stroke_width > 0.0){
-       float sd = abs(d) - morph_stroke_width*0.5;
-       float sa = (1.0 - smoothstep(-aa, aa, sd));
+       float sd = abs(d) - morph_stroke_width * 0.5;
+       float sa = 1.0 - smoothstep(-aa, aa, sd);
        color = mix(objectcolor, morph_stroke_color, sa);
        color.a = max(alpha, sa);
      } else {
@@ -91,18 +108,7 @@
 (define-shader-entity ellipse-morph (sdf-shape) ()
   (:documentation "A filled ellipse (uses an ellipse SDF instead of the box)."))
 
-(define-class-shader (ellipse-morph :fragment-shader)
-  "uniform vec4 objectcolor;
-   in vec3 v_world_position;
-   out vec4 color;
 
-   void main(){
-     maybe_call_next_method();
-     float d = length(v_world_position.xy) - 0.5;
-     float aa = fwidth(d);
-     float alpha = 1.0 - smoothstep(-aa, aa, d);
-     color = vec4(objectcolor.rgb, objectcolor.a * alpha);
-   }")
 
 (define-shader-entity polygon-morph (sdf-shape)
   ((points :initarg :points :initform nil :accessor points))

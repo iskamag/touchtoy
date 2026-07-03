@@ -4,13 +4,13 @@
 ;;; The world — the root morph + the Trial scene host + the input
 ;;; bridge from the touchtoy gesture capture engine.
 ;;;
-;;; WORLD-MORPH is a GL-BACKGROUND-MORPH (backdrop) AND a Trial LISTENER,
-;;; so it receives TICK + mouse events. It owns a touchtoy INPUT-SESSION
-;;; configured with an ON-RESOLVE callback that turns resolved gesture
-;;; tokens into morphic pointer events (a purely gesture-based input
+;;; WORLD-MORPH is a GL-BACKGROUND-MORPH (backdrop). It owns a touchtoy
+;;; INPUT-SESSION configured with an ON-RESOLVE callback that turns resolved
+;;; gesture tokens into morphic pointer events (a purely gesture-based input
 ;;; model: dots -> taps, lines -> drags, scratches/circles -> semantic
-;;; events). On each TICK it pumps the touchpad (if present); if there
-;;; is none, mouse events feed the same session as the fallback finger.
+;;; events). On each frame the controller dispatches a tick to our registered
+;;; handler, which pumps the touchpad (if present); if there is none, mouse
+;;; events feed the same session as the fallback finger.
 ;;;
 ;;; Coordinate convention: the capture engine and morph bounds are both
 ;;; +Y DOWN, top-left origin. Trial's mouse positions are +Y UP, so we
@@ -30,7 +30,7 @@
 (defun us () (floor (* 1000000 (/ (get-internal-real-time)
                                   internal-time-units-per-second))))
 
-(define-shader-entity world-morph (gl-background-morph listener)
+(define-shader-entity world-morph (gl-background-morph)
   ((session :accessor world-session :initform nil)
    (touchpad :accessor world-touchpad :initform nil)
    (last-pointer :accessor world-last-pointer :initform (vec 0 0))
@@ -69,38 +69,100 @@
   (when (world-touchpad w)
     (ignore-errors (tt:close-touchpad (world-touchpad w)))))
 
+;;; --- Event pool repair -------------------------------------
+;;;
+;;; Trial's define-event generates slots with initforms that error
+;;; for required initargs.  make-event-pool uses allocate-instance,
+;;; so all slots of pooled instances are unbound.  When compiled
+;;; FASLs get stale and the class is redefined at load time, SBCL's
+;;; update-instance-for-redefined-class evaluates those initforms
+;;; for every existing instance — hence "KEY required."
+;;;
+;;; make-event has a compiler macro that caches (gethash class
+;;; +event-pools+) via load-time-value.  So replacing the pool
+;;; entry in the hash table doesn't help — the GLFW backend's
+;;; compiled code still holds a reference to the old pool with
+;;; its broken instances.  We must fix the instances in place.
+
+(defun warm-event-pool (class initargs)
+  "Initialize every instance in CLASS's event pool with INITARGS,
+  then release them back.  This binds all required slots so that
+  the errorful initforms are never triggered."
+  (let ((pool (gethash class trial::+event-pools+)))
+    (when pool
+      (let* ((instances (trial::event-pool-instances pool))
+             (n (length instances)))
+        (dotimes (i n)
+          (let ((instance (aref instances i)))
+            ;; Allocate copies via make-instance for the right layout
+            (setf (aref instances i)
+                  (apply #'make-instance class initargs))))
+        (setf (trial::event-pool-index pool) 0)))))
+
+(defun repair-event-pools ()
+  "Re-initialise all instances in the event pools for key-press,
+  key-release, and text-entered, replacing the stale allocate-instance
+  slots with properly initialized ones."
+  (warm-event-pool 'trial:key-press   '(:key nil :modifiers nil :repeat nil))
+  (warm-event-pool 'trial:key-release '(:key nil :modifiers nil :repeat nil))
+  (warm-event-pool 'trial:text-entered '(:text "" :replace nil)))
+
 ;;; --- Trial event handlers ----------------------------------
+;;;
+;;; Instead of using define-handler (which requires the LISTENER mixin and
+;;; enters the world into Trial's event dispatch chain — causing class
+;;; redefinition / event-pool issues), we register a single dispatch
+;;; function with the scene controller. The controller's event :after
+;;; handler calls (handle event FUN) for every registered function;
+;;; Trial's handle method for functions does (funcall FUN event).
+;;;
+;;; The dispatch function checks event type and routes to the world.
+;;; Registered via WORLD-EVENT-HANDLER-FOR / INSTALL-WORLD-HANDLER.
 
-(define-handler (world-morph tick) (dt)
-  ;; Pump the touchpad each frame; the session resolves strokes and fires
-  ;; ON-RESOLVE (-> DISPATCH-FROM-GESTURES) when a group completes.
-  (when (world-touchpad world-morph)
-    (ignore-errors (tt:pump-touchpad (world-touchpad world-morph))))
-  ;; Resolve any grace-timed group even without new events:
-  (tt:maybe-emit (world-session world-morph) (us)))
+(defun make-world-event-handler (world)
+  "Return a function that handles Trial events on behalf of WORLD.
+  Tested for: tick (pump touchpad), mouse-press/move/release (feed session).
+  Key events are deliberately ignored — we use gesture input only."
+  (lambda (event)
+    (typecase event
+      (tick
+       (let ((dt (slot-value event 'trial::dt)))
+         (declare (ignore dt))
+         ;; Pump the touchpad each frame
+         (when (world-touchpad world)
+           (ignore-errors (tt:pump-touchpad (world-touchpad world))))
+         ;; Resolve any grace-timed group even without new events:
+         (tt:maybe-emit (world-session world) (us))))
+      (mouse-press
+       (let* ((pos (slot-value event 'trial::pos))
+              (x (df (vx pos)))
+              (y (df (- (rect-h (bounds world)) (vy pos)))))
+         (setf (world-last-pointer world) (vec x y))
+         (tt:handle-down (world-session world) :mouse x y (us))))
+      (mouse-move
+       (let* ((pos (slot-value event 'trial::pos))
+              (x (df (vx pos)))
+              (y (df (- (rect-h (bounds world)) (vy pos)))))
+         (setf (world-last-pointer world) (vec x y))
+         (tt:handle-move (world-session world) :mouse x y (us))))
+      (mouse-release
+       (let* ((pos (slot-value event 'trial::pos))
+              (x (df (vx pos)))
+              (y (df (- (rect-h (bounds world)) (vy pos)))))
+         (setf (world-last-pointer world) (vec x y))
+         (tt:handle-up (world-session world) :mouse x y (us)))))))
 
-;;; Mouse fallback: feed Trial's mouse (y-up) into the session as the
-;;; :MOUSE "finger" (y-down). The session then classifies and resolves
-;;; exactly as a touchpad stroke would.
-(define-handler (world-morph mouse-press) (button pos)
-  (declare (ignore button))
-  (let ((x (df (vx pos)))
-        (y (df (- (rect-h (bounds world-morph)) (vy pos)))))
-    (setf (world-last-pointer world-morph) (vec x y))
-    (tt:handle-down (world-session world-morph) :mouse x y (us))))
+(defun install-world-handler (world scene)
+  "Register WORLD's event-dispatch function with the scene controller.
+  The controller is entered into the scene by Trial's setup-scene :after
+  for main, which runs AFTER our setup-scene.  So we also hook into
+  setup-scene :after for our main class to install the handler."
+  (let ((controller (trial:node :controller scene)))
+    (when controller
+      (push (make-world-event-handler world)
+            (slot-value controller 'trial::handlers)))))
 
-(define-handler (world-morph mouse-move) (pos)
-  (let ((x (df (vx pos)))
-        (y (df (- (rect-h (bounds world-morph)) (vy pos)))))
-    (setf (world-last-pointer world-morph) (vec x y))
-    (tt:handle-move (world-session world-morph) :mouse x y (us))))
 
-(define-handler (world-morph mouse-release) (button pos)
-  (declare (ignore button))
-  (let ((x (df (vx pos)))
-        (y (df (- (rect-h (bounds world-morph)) (vy pos)))))
-    (setf (world-last-pointer world-morph) (vec x y))
-    (tt:handle-up (world-session world-morph) :mouse x y (us))))
 
 ;;; --- gesture -> morphic pointer / semantic events ----------
 ;;;
@@ -145,7 +207,7 @@
 
 (defun dispatch-tap (world x y meta)
   "A tap at (X,Y): with META, open a halo on the morph there; otherwise
-  send a pointer-down+up to the frontmost morph."
+  send a pointer event to the frontmost morph."
   (let ((target (frontmost-at world x y)))
     (cond
       (meta
@@ -153,8 +215,7 @@
        (show-halo-for target))
       (t
        (let ((event (make-instance 'pointer-event :position (vec x y)
-                                   :button :left :modifiers (when meta '(:alt)))))
-         (handle target event)
+                                   :button :left :modifiers nil)))
          (handle target event))))))
 
 (defun dispatch-drag (world x0 y0 x1 y1)

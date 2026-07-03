@@ -9,16 +9,19 @@
   ;; the touchtoy gesture protocol (used by the world gesture→event bridge)
   (:import-from #:touchtoy #:gesture-kind #:gesture-from #:gesture-to
                 #:gesture-points #:point-x #:point-y)
-  ;; Shadow CL standard symbols we redefine as slot accessors (these are
-  ;; package-locked in CL, so shadowing is REQUIRED). These are NOT Trial
-  ;; symbols, so shadowing them does not break Trial's context init.
-  ;; Also shadow launch (trial:launch is a generic we wrap for morphic-main).
-  ;; NOTE: we do NOT shadow transform/bounds/handle — those are Trial
-  ;; symbols, and shadowing them broke Trial context init (infinite
-  ;; recursion during launch). Our own transform struct is named AFFINE
-  ;; and the morph slot accessor is MORPH-TRANSFORM to dodge Trial's
-  ;; transform gizmo. bounds/handle extend Trial's generics instead.
-  (:shadow #:fill #:text #:color #:background #:launch)
+   ;; Shadow CL standard symbols we redefine as slot accessors (these are
+   ;; package-locked in CL, so shadowing is REQUIRED). These are NOT Trial
+   ;; symbols, so shadowing them does not break Trial's context init.
+   ;; Also shadow launch (trial:launch is a generic we wrap for morphic-main).
+   ;; NOTE: we do NOT shadow transform/bounds/handle — those are Trial
+   ;; symbols, and shadowing them broke Trial context init (infinite
+   ;; recursion during launch). Our own transform struct is named AFFINE
+   ;; and the morph slot accessor is MORPH-TRANSFORM to dodge Trial's
+   ;; transform gizmo. bounds/handle extend Trial's generics instead.
+   ;; COLOR is *not* shadowed: we want (colored-entity's COLOR slot) to be
+   ;; the same symbol as Trial's COLOR, so :fill initargs actually tint
+   ;; shapes instead of falling back to colored-entity's blue default.
+   (:shadow #:fill #:text #:background #:launch)
   ;; --- math helpers (this package; vec/mat come from Trial's math) ---
   (:export #:make-rect #:rect-x #:rect-y #:rect-w #:rect-h #:rect-right #:rect-bottom
            #:copy-rect #:rect-contains-p #:rect-intersect #:rect-union

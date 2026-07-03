@@ -24,7 +24,7 @@
 ;;; (inherited via the GL-MORPH superclass); color comes from the
 ;;; colored-entity COLOR slot, aliased as FILL.
 (define-shader-entity gl-background-morph
-    (vertex-entity colored-entity standalone-shader-entity gl-morph)
+    (vertex-entity colored-entity gl-morph)
   ((vertex-array :initform (// 'trial 'unit-square))
    (color :initarg :fill :initform (vec 0.15 0.15 0.18 1.0)))
   (:default-initargs :bounds (make-rect 0 0 800 600))
@@ -39,15 +39,15 @@
     (fill-rect c (rect-x b) (rect-y b) (rect-w b) (rect-h b) :fill (fill m))))
 
 (defclass border-morph (morph)
-  ((color :initarg :color :initform (vec 0.4 0.4 0.45 1.0) :accessor color)
+  ((border-color :initarg :border-color :initform (vec 0.4 0.4 0.45 1.0) :accessor border-color)
    (thickness :initarg :thickness :initform 2.0 :accessor thickness))
   (:documentation "A morph that draws a border around its bounds. Useful as a
-  visual wrapper; children draw on top."))
+   visual wrapper; children draw on top."))
 
 (defmethod paint-on ((m border-morph) (c canvas))
   (let ((b (bounds m)))
     (fill-rect c (rect-x b) (rect-y b) (rect-w b) (rect-h b)
-               :stroke (color m) :stroke-width (thickness m))))
+               :stroke (border-color m) :stroke-width (thickness m))))
 
 (defclass column-layout (background-morph)
   ((spacing :initarg :spacing :initform 4.0 :accessor spacing)
