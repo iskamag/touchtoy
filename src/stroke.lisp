@@ -20,7 +20,8 @@
 
 ;;; Gesture classes
 
-(defclass gesture () ((points :initarg :points :reader gesture-points :initform nil)))
+(defclass gesture () ((points :initarg :points :reader gesture-points :initform nil)
+                      (zone :initarg :zone :initform nil :accessor gesture-zone)))
 (defclass dot (gesture) ())
 (defclass line (directed-mixin gesture) ())
 (defclass corner (directed-mixin oriented-mixin gesture) ())
@@ -91,6 +92,11 @@
 (defun gesture-inner (g)
   (cond ((typep g 'scratch) (scratch-inner g))
         ((typep g 'half-scratch) (half-scratch-inner g))))
+
+(defgeneric gesture-count (g))
+(defmethod gesture-count ((g expand)) (expand-count g))
+(defmethod gesture-count ((g shrink)) (shrink-count g))
+(defmethod gesture-count ((g gesture)) nil)
 
 ;;; Tuning (see docs/gesture-math.md)
 

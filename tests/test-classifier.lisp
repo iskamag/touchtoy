@@ -364,4 +364,175 @@
     (format t "~&  pluto (loop+chord) hit-rate: ~,1F%~%" (* 100 rate))
     (is (>= rate 0.85))))
 
+;;; ============================================================
+;;; Standard gesture language + parameterized matching
+;;; ============================================================
+
+(defun mk-line (&optional (dir :n)) (make-instance 'line :direction dir))
+(defun mk-corner (&optional (dir :ne) (ori :cw)) (make-instance 'corner :direction dir :orientation ori))
+(defun mk-circle (&optional (ori :cw)) (make-instance 'circle :orientation ori))
+(defun mk-scratch (inner) (make-instance 'scratch :inner inner))
+(defun mk-half (inner &optional (dir :n)) (make-instance 'half-scratch :inner inner :direction dir))
+(defun mk-expand (&optional (n 2)) (make-instance 'expand :count n :centroid (list 0 0)))
+(defun mk-modifier (zone)
+  (let ((m (make-instance 'modifier :position (list 0 0))))
+    (setf (gesture-zone m) zone) m))
+
+(test std-role-classification
+  (is (eq :base    (gesture-operator-role (mk-line))))
+  (is (eq :base    (gesture-operator-role (mk-circle))))
+  (is (eq :echo    (gesture-operator-role (mk-scratch (mk-line)))))
+  (is (eq :mirror  (gesture-operator-role (mk-half (mk-circle)))))
+  (is (eq :amplify (gesture-operator-role (mk-expand))))
+  (is (eq :converge (gesture-operator-role (make-instance 'shrink :count 2 :centroid (list 0 0)))))
+  (is (eq :modulate (gesture-operator-role (mk-modifier :c))))
+  (is-true  (base-sigil-p (mk-line)))
+  (is-false (base-sigil-p (mk-scratch (mk-line))))
+  (is-true  (operator-p (mk-scratch (mk-line))))
+  (is-true  (modulator-p (mk-modifier :c))))
+
+(test std-match-direction
+  (clear-rules :std-test)
+  (let ((hits nil))
+    (register-rule 'n :std-test '((:line :direction :n)) (lambda (&rest g) (declare (ignore g)) (push :n hits)))
+    (register-rule 's :std-test '((:line :direction :s)) (lambda (&rest g) (declare (ignore g)) (push :s hits)))
+    (reset-buffer)
+    (feed-gesture (mk-line :n) :std-test)
+    (is (equal '(:n) hits))
+    (reset-buffer)
+    (feed-gesture (mk-line :e) :std-test)
+    (is (equal '(:n) hits))))   ; :e matches neither rule
+
+(test std-match-direction-set
+  (clear-rules :std-test)
+  (let ((hits nil))
+    (register-rule 'ns :std-test '((:line :direction (:n :s))) (lambda (&rest g) (declare (ignore g)) (push 'ns hits)))
+    (reset-buffer)
+    (feed-gesture (mk-line :n) :std-test)
+    (feed-gesture (mk-line :s) :std-test)
+    (is (equal '(ns ns) hits))))
+
+(test std-match-orientation
+  (clear-rules :std-test)
+  (let ((hits nil))
+    (register-rule 'cw :std-test '((:circle :orientation :cw)) (lambda (&rest g) (declare (ignore g)) (push 'cw hits)))
+    (reset-buffer)
+    (feed-gesture (mk-circle :cw) :std-test)
+    (is (equal '(cw) hits))
+    (reset-buffer)
+    (feed-gesture (mk-circle :ccw) :std-test)
+    (is (equal '(cw) hits))))
+
+(test std-match-inner
+  (clear-rules :std-test)
+  (let ((hits nil))
+    (register-rule 'ls :std-test '((:scratch :inner :line))   (lambda (&rest g) (declare (ignore g)) (push 'line-scratch   hits)))
+    (register-rule 'cs :std-test '((:scratch :inner :circle)) (lambda (&rest g) (declare (ignore g)) (push 'circle-scratch hits)))
+    (reset-buffer)
+    (feed-gesture (mk-scratch (mk-line :n)) :std-test)
+    (is (equal '(line-scratch) hits))
+    (setf hits nil)
+    (reset-buffer)
+    (feed-gesture (mk-scratch (mk-circle :cw)) :std-test)
+    (is (equal '(circle-scratch) hits))))
+
+(test std-match-zone-and-count
+  (clear-rules :std-test)
+  (let ((hits nil))
+    (register-rule 'ne-mod :std-test '((:modifier :zone :ne)) (lambda (&rest g) (declare (ignore g)) (push 'ne hits)))
+    (register-rule 'x2     :std-test '((:expand :count 2))    (lambda (&rest g) (declare (ignore g)) (push 'x2 hits)))
+    (reset-buffer)
+    (feed-gesture (mk-modifier :ne) :std-test)
+    (is (equal '(ne) hits))
+    (setf hits nil) (reset-buffer)
+    (feed-gesture (mk-expand 2) :std-test)
+    (is (equal '(x2) hits))
+    (setf hits nil) (reset-buffer)
+    (feed-gesture (mk-expand 3) :std-test)
+    (is (null hits))))   ; count 3 != 2, no rule fires
+
+(test std-compound-echo
+  ;; the ECHO operator: a directed line, then a scratch = echo that line
+  (clear-rules :std-test)
+  (let ((echoed nil))
+    (register-rule 'echo-n :std-test '((l :line :direction :n) :scratch)
+                   (lambda (line scratch) (declare (ignore scratch)) (push (gesture-direction line) echoed)))
+    (reset-buffer)
+    (feed-gesture (mk-line :n) :std-test)   ; held (prefix of the 2-rule)
+    (is (null echoed))
+    (feed-gesture (mk-scratch (mk-line :n)) :std-test)
+    (is (equal '(:n) echoed))))
+
+(test std-compute-zone
+  (is (eq :nw (compute-zone 0 0 90 90)))
+  (is (eq :c  (compute-zone 45 45 90 90)))
+  (is (eq :se (compute-zone 89 89 90 90)))
+  (is (eq :ne (compute-zone 80 5 90 90)))
+  (is (eq :top   (zone-row :ne)))
+  (is (eq :right (zone-col :se))))
+
+(test std-parameter-domain
+  (is-true  (gesture-parameter-domain :line :direction))
+  (is-false (gesture-parameter-domain :line :orientation))
+  (is-true  (gesture-parameter-domain :scratch :inner))
+  (is-true  (gesture-parameter-domain :modifier :count)))
+
+;;; ============================================================
+;;; Capture engine (unified live-capture)
+;;; ============================================================
+
+(defun make-line-points (n &optional (step 5.0d0))
+  "A horizontal stroke of N samples - classifies as a line (east)."
+  (loop for i from 0 below n collect (make-point :x (+ 100.0d0 (* i step)) :y 200.0d0 :t (* i 10000))))
+
+(test capture-accumulation
+  (let ((s (make-input-session)))
+    (handle-down s :mouse 100.0d0 200.0d0 0)
+    (handle-move s :mouse 120.0d0 200.0d0 10000)
+    (handle-move s :mouse 140.0d0 200.0d0 20000)
+    (is (= 3 (length (stroke-points (gethash :mouse (active-strokes s))))))
+    (handle-up s :mouse 140.0d0 200.0d0 20000)
+    (is (zerop (hash-table-count (active-strokes s))))
+    (is (= 1 (length (history s))))))
+
+(test capture-resolve-classifies
+  (let ((got nil)
+        (mods nil))
+    (let ((s (make-input-session :on-resolve (lambda (tokens mod-state)
+                                               (declare (ignore mod-state))
+                                               (setf got (mapcar #'gesture-kind tokens)))
+                                 :width 300 :height 300)))
+      (handle-down s :mouse 100.0d0 200.0d0 0)
+      (dolist (p (cdr (make-line-points 40))) (handle-move s :mouse (point-x p) (point-y p) (point-t p)))
+      (handle-up s :mouse (+ 100.0d0 (* 39 5.0d0)) 200.0d0 (* 39 10000))
+      (is (equal '(:line) got))
+      (is-false mods))))   ; no held modulator -> mod-state finger-count 0 (checked next)
+
+(test capture-dj-modulator
+  ;; a held stationary finger (left hand) + a moving finger (right hand):
+  ;; the held one is a :modifier; modulator-state reports finger-count 1.
+  (let ((mod-state nil)
+        (kinds nil))
+    (let ((s (make-input-session :on-resolve (lambda (tokens state)
+                                               (setf kinds (mapcar #'gesture-kind tokens)
+                                                     mod-state state))
+                                 :width 300 :height 300))
+          (t0 0))
+      ;; left hand down (held, stationary) and stays
+      (handle-down s :left 50.0d0 50.0d0 t0)
+      ;; right hand draws a line east, overlapping in time
+      (handle-down s :right 100.0d0 200.0d0 (+ t0 1000))
+      (dolist (p (cdr (make-line-points 40)))
+        (handle-move s :right (point-x p) (point-y p) (+ (point-t p) 1000)))
+      (handle-up s :right (+ 100.0d0 (* 39 5.0d0)) 200.0d0 (+ (* 39 10000) 1000))
+      ;; left hand still held; lift it last so the group resolves
+      (handle-up s :left 50.0d0 50.0d0 (+ (* 39 10000) 2000))
+      (is-true (find :modifier kinds))
+      (is-true (find :line kinds))
+      (is (= 1 (getf mod-state :finger-count)))
+      (is (= 1 (length (getf mod-state :modifiers))))
+      ;; the modifier token carries a zone (top-left corner -> :nw)
+      (let ((mod (first (getf mod-state :modifiers))))
+        (is (eq :nw (gesture-zone mod)))))))
+
 (defun run-tests () (run! 'touchtoy-tests))

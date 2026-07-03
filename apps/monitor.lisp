@@ -29,9 +29,10 @@
     (reset-buffer)
     (setf (session app)
           (make-input-session
-           :on-emit (lambda (tokens)
-                      (monitor-emit app tokens)
-                      (feed-gestures tokens :monitor))))
+            :on-resolve (lambda (tokens mods)
+                          (declare (ignore mods))
+                          (monitor-emit app tokens)
+                          (feed-gestures tokens :monitor))))
     (sdl2:with-init (:everything)
       (sdl2:with-window (win :title title :w width :h height :flags '(:shown))
         (sdl2:with-renderer (rend win :flags '(:accelerated))

@@ -32,20 +32,28 @@
    #:classify #:classify-primitive #:classify-multitouch
    #:decompose-multitouch #:find-vertices
    #:stroke-is-modifier-p #:stroke-is-stationary-p #:stroke-displacement
-   ;; Language engine
-   #:defrule #:clear-rules #:register-rule
-   #:*buffer* #:*rules* #:reset-buffer #:set-context
-   #:feed-gesture #:feed-gestures #:flush-buffer
-   ;; Input
-   #:input-session #:make-input-session #:on-live #:on-emit
-   #:active-strokes #:history #:last-gesture
-   #:handle-down #:handle-move #:handle-up #:maybe-emit #:emit-now
+    ;; Language engine
+    #:defrule #:clear-rules #:register-rule
+    #:*buffer* #:*rules* #:reset-buffer #:set-context
+    #:feed-gesture #:feed-gestures #:flush-buffer
+    ;; Standard gesture language
+    #:gesture-attribute #:gesture-count #:gesture-zone
+    #:base-sigil-p #:modulator-p #:operator-p #:operator-kind-p
+    #:gesture-operator-role #:gesture-parameter-domain
+    #:compute-zone #:zone-row #:zone-col
+    #:+cardinals+ #:+diagonals+ #:+compass+ #:+orientations+ #:+zones+
+    #:+base-sigils+ #:+operator-roles+
+    ;; Input
+    #:input-session #:make-input-session #:on-resolve
+    #:active-strokes #:active-captures #:history #:last-gesture
+    #:last-modulator-state #:session-width #:session-height
+    #:handle-down #:handle-move #:handle-up #:maybe-emit #:emit-now
    ;; Apps
     #:start-monitor #:capture #:capture-touchpad #:replay
     #:start-canvas
-   #:start-touchpad-monitor #:start-touchpad-canvas
-   #:start-game #:start-touchpad-game
-   #:find-touchpad #:open-device #:close-device
+    #:start-touchpad-monitor #:start-touchpad-canvas
+    #:find-touchpad #:open-device #:close-device
+    #:touchpad-source #:make-touchpad-source #:pump-touchpad #:close-touchpad
    ;; UI
    #:gesture->string #:gestures->string
    #:draw-stroke #:fill-circle #:draw-circle-outline

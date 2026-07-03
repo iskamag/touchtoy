@@ -87,10 +87,11 @@
 
 (defun %make-capture-session (app)
   (make-input-session
-   :on-emit (lambda (tokens)
-              (capture-flush app)
-              (format t "~&gesture: ~A~%" (gestures->string tokens))
-              (force-output))))
+   :on-resolve (lambda (tokens mods)
+                 (declare (ignore mods))
+                 (capture-flush app)
+                 (format t "~&gesture: ~A~%" (gestures->string tokens))
+                 (force-output))))
 
 ;; ------------------------------------------------------------
 ;; Touchpad capture (evdev).

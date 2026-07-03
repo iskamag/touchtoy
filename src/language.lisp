@@ -46,6 +46,14 @@
 (defun parse-pattern-item (item)
   (cond
     ((keywordp item)           (list :exact item))
+    ;; parameterized exact: the item is (:kind . params), e.g. (:line :direction :n)
+    ((and (consp item) (keywordp (first item)))
+     (list :param-exact (first item) (rest item)))
+    ;; typed bind WITH parameter constraints: (var :kind . params)
+    ((and (consp item) (>= (length item) 3)
+          (symbolp (first item)) (keywordp (second item)))
+     (list :param-typed (first item) (second item) (cddr item)))
+    ;; typed bind (no constraints): (var :kind)
     ((and (consp item) (= 2 (length item))
           (symbolp (first item)) (keywordp (second item)))
      (list :typed-bind (first item) (second item)))
@@ -56,9 +64,36 @@
 
 (defun item-matches-p (parsed gesture)
   (ecase (first parsed)
-    (:exact      (eq (gesture-kind gesture) (second parsed)))
-    (:bind       t)
-    (:typed-bind (eq (gesture-kind gesture) (third parsed)))))
+    (:exact        (eq (gesture-kind gesture) (second parsed)))
+    (:bind         t)
+    (:typed-bind   (eq (gesture-kind gesture) (third parsed)))
+    (:param-exact  (and (eq (gesture-kind gesture) (second parsed))
+                        (params-match-p gesture (third parsed))))
+    (:param-typed  (and (eq (gesture-kind gesture) (third parsed))
+                        (params-match-p gesture (fourth parsed))))))
+
+;;; Parameterized matching. A constraint value may be a single value
+;;; (eq match) or a non-empty list (membership). Parameter access is
+;;; routed through the generic GESTURE-ATTRIBUTE so the standard
+;;; language layer can add parameters (:zone, :count, ...) without this
+;;; file depending on it.
+(defgeneric gesture-attribute (gesture key)
+  (:method ((g gesture) (key (eql :kind)))       (gesture-kind g))
+  (:method ((g gesture) (key (eql :direction)))  (gesture-direction g))
+  (:method ((g gesture) (key (eql :orientation))) (gesture-orientation g))
+  (:method ((g gesture) (key (eql :inner)))
+    (let ((inner (gesture-inner g))) (and inner (gesture-kind inner))))
+  (:method (gesture key) (declare (ignore gesture key)) nil))
+
+(defun params-match-p (gesture params)
+  (loop for (key val) on params by #'cddr
+        always (params-match-1 gesture key val)))
+
+(defun params-match-1 (gesture key val)
+  (let ((actual (gesture-attribute gesture key)))
+    (cond ((and (consp val) (not (null val)))
+           (and actual (member actual val :test #'eq)))
+          (t (eq actual val)))))
 
 (defun match-pattern (pattern gestures)
   (if (> (length pattern) (length gestures))

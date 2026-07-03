@@ -198,9 +198,10 @@
         (sdl2:with-renderer (rend win :flags '(:accelerated))
           (setf (session app)
                 (make-input-session
-                  :on-emit (lambda (tokens)
-                             (touchpad-emit app tokens)
-                             (feed-gestures tokens :touchpad))))
+                  :on-resolve (lambda (tokens mods)
+                                (declare (ignore mods))
+                                (touchpad-emit app tokens)
+                                (feed-gestures tokens :touchpad))))
           (let* ((water (and use-water (make-water-surface :dest-w width :dest-h height)))
                  (source (make-touchpad-source path (session app) width height
                                                 :grab grab :water water
@@ -315,18 +316,19 @@
         (sdl2:with-renderer (rend win :flags '(:accelerated))
           (setf (session app)
                 (make-input-session
-                  :on-emit
-                  (lambda (raw-list)
-                    (let ((annotated
-                            (loop for g in raw-list
+                   :on-resolve
+                   (lambda (raw-list mods)
+                     (declare (ignore mods))
+                     (let ((annotated
+                             (loop for g in raw-list
                                    collect (if (typep g 'dot)
                                                (let* ((pts (gesture-points g))
                                                       (p (and pts (first pts)))
                                                       (hit (and p (object-at app (point-x p) (point-y p)))))
                                                  (if hit (make-instance 'tap-object :points pts :target hit) g))
                                                g))))
-                      (touchpad-emit app annotated)
-                      (feed-gestures annotated :touchpad)))))
+                       (touchpad-emit app annotated)
+                       (feed-gestures annotated :touchpad)))))
           (let* ((water (and use-water (make-water-surface :dest-w width :dest-h height)))
                  (source (make-touchpad-source path (session app) width height
                                                 :grab grab :water water

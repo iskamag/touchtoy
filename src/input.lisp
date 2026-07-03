@@ -1,64 +1,68 @@
 (in-package #:touchtoy)
 
 ;;; ============================================================
-;;; Input session
+;;; Capture session - the unified live-capture engine.
 ;;;
-;;; Two channels (see docs/gesture-math.md 6):
-;;;   * the DISCRETE channel: strokes accumulate, and on lift are classified
-;;;     into gesture tokens passed to ON-EMIT.
-;;;   * the LIVE channel: while fingers are down, ON-LIVE receives provisional
-;;;     events (:drag / :scroll / :pinch) so the app can move things and scroll
-;;;     in real time.  A stroke the app "consumes" live is suppressed from the
-;;;     discrete channel so it does not also fire as a line.
+;;; There are no longer two channels. The session is a pure CAPTURE
+;;; STORE: handle-down/move/up accumulate per-finger point trails, and
+;;; the consumer pulls live state via ACTIVE-STROKES whenever it wants
+;;; (the "held" moment). On release, the session resolves the stroke
+;;; group: it identifies held modulator fingers (the DJ left hand),
+;;; classifies the moving fingers, attaches a ZONE to every position-
+;;; bearing token, and calls ON-RESOLVE with (TOKENS MODULATOR-STATE)
+;;; - the "release" moment. The consumer (a dialect) decides what the
+;;; tokens MEAN; the engine no longer pre-decides drag/scroll/pinch.
+;;;
+;;; Modulator state (the DJ left hand) is:
+;;;   (:finger-count N :modifiers (list of :modifier gestures, each zoned))
+;;; N is 0/1/2... held fingers; the dialect maps it + the zones to
+;;; element/mode/aim, live-switchable between right-hand strokes.
 ;;; ============================================================
 
 (defclass input-session ()
-  ((active       :reader   active-strokes :initform (make-hash-table))
-   (history      :accessor history        :initform nil)
-   (last-gesture :accessor last-gesture   :initform nil)
-   (on-emit      :reader   on-emit        :initarg :on-emit
-                 :initform (lambda (tokens) tokens))
-   (on-live      :reader   on-live        :initarg :on-live
-                 :initform (lambda (event) (declare (ignore event)) nil))
-   (group-grace  :initarg :group-grace :initform 0 :reader group-grace)
-   (group-timer  :accessor group-timer :initform nil)
-   ;; liveness bookkeeping
-   (live-last    :reader   live-last      :initform (make-hash-table)) ; finger -> (x . y)
-   (consumed     :reader   consumed       :initform (make-hash-table)) ; finger -> t
-   (mt-prev      :accessor mt-prev        :initform nil)               ; (cx cy radius)
-   ;; concurrency: did any finger move while others were down?
-   (saw-overlap  :accessor saw-overlap    :initform nil)))
+  ((active    :reader   active-strokes :initform (make-hash-table))
+   (history   :accessor history        :initform nil)
+   (last-gesture :accessor last-gesture :initform nil)
+   (on-resolve :reader  on-resolve
+               :initarg :on-resolve
+               :initform (lambda (tokens mods) (declare (ignore tokens mods))))
+   (group-grace :initarg :group-grace :initform 0 :reader group-grace)
+   (group-timer :accessor group-timer :initform nil)
+   (width  :initarg :width  :initform nil :reader session-width)
+   (height :initarg :height :initform nil :reader session-height)
+   (last-modulator-state :accessor last-modulator-state :initform nil)))
 
-(defun make-input-session (&key (on-emit (lambda (tokens) tokens))
-                                (on-live (lambda (event) (declare (ignore event)) nil))
-                                (group-grace 0))
-  (make-instance 'input-session :on-emit on-emit :on-live on-live
-                                :group-grace group-grace))
+(defun make-input-session (&key (on-resolve (lambda (tokens mods)
+                                              (declare (ignore tokens mods))))
+                                (group-grace 0)
+                                (width nil) (height nil))
+  (make-instance 'input-session :on-resolve on-resolve :group-grace group-grace
+                                :width width :height height))
+
+(defun active-captures (session)
+  "Live query: the hash of finger -> stroke currently on the pad. The consumer
+   reads this in its own tick to do held/realtime interpretation (aim, scroll,
+   charge, ...). There is no pushed live channel anymore."
+  (active-strokes session))
 
 (defun latest-point (stroke) (first (stroke-points stroke)))
 (defun oldest-point (stroke) (car (last (stroke-points stroke))))
 
 ;;; ============================================================
-;;; Stroke accumulation
+;;; Capture accumulation
 ;;; ============================================================
 
 (defmethod handle-down ((s input-session) finger x y ts)
   (when (group-timer s) (setf (group-timer s) nil))
   (setf (gethash finger (active-strokes s))
-        (make-stroke :points (list (make-point :x x :y y :t ts))
-                     :finger finger :start ts :end ts))
-  (setf (gethash finger (live-last s)) (cons x y))
-  (remhash finger (consumed s))
-  ;; second contact starts the multitouch live baseline
-  (when (>= (hash-table-count (active-strokes s)) 2)
-    (setf (mt-prev s) (session-mt-state s))))
+        (make-stroke :points (list (make-point :x (df* x) :y (df* y) :t ts))
+                     :finger finger :start ts :end ts)))
 
 (defmethod handle-move ((s input-session) finger x y ts)
   (let ((st (gethash finger (active-strokes s))))
     (when st
-      (push (make-point :x x :y y :t ts) (stroke-points st))
-      (setf (stroke-end st) ts)
-      (update-live s finger x y))))
+      (push (make-point :x (df* x) :y (df* y) :t ts) (stroke-points st))
+      (setf (stroke-end st) ts))))
 
 (defmethod handle-up ((s input-session) finger x y ts)
   (declare (ignore x y))
@@ -66,57 +70,15 @@
     (when st
       (remhash finger (active-strokes s))
       (setf (stroke-end st) ts
-            (stroke-points st) (nreverse (stroke-points st))
-            (stroke-consumed st) (and (gethash finger (consumed s)) t))
+            (stroke-points st) (nreverse (stroke-points st)))
       (push st (history s))
-      (remhash finger (live-last s))
-      (remhash finger (consumed s))
-      (when (< (hash-table-count (active-strokes s)) 2) (setf (mt-prev s) nil))
       (when (zerop (hash-table-count (active-strokes s)))
         (schedule-emit s ts)))))
 
-;;; ============================================================
-;;; Live channel (6)
-;;; ============================================================
-
-(defun session-mt-state (s)
-  "Centroid and mean radius of all active fingers' latest points."
-  (let ((pts (loop for st being the hash-value of (active-strokes s)
-                   collect (latest-point st))))
-    (multiple-value-bind (cx cy) (centroid pts)
-      (list cx cy (mean-radius pts cx cy)))))
-
-(defun update-live (s finger x y)
-  "Emit provisional live events as a finger moves."
-  (let ((n (hash-table-count (active-strokes s))))
-    (cond
-      ;; single finger: a drag, once it has left the dot radius
-      ((= n 1)
-       (let* ((st (gethash finger (active-strokes s)))
-              (o (oldest-point st)))
-         (when (> (distance o (make-point :x x :y y)) *dot-max-diag*)
-           (let* ((last (gethash finger (live-last s)))
-                  (dx (- x (car last))) (dy (- y (cdr last))))
-             (when (funcall (on-live s) (list :drag finger x y dx dy))
-               (setf (gethash finger (consumed s)) t))
-             (setf (gethash finger (live-last s)) (cons x y))))))
-      ;; two or more fingers: live pinch + scroll relative to the previous frame
-      ((>= n 2)
-       (setf (saw-overlap s) t)
-       (let ((now (session-mt-state s))
-             (prev (mt-prev s)))
-         (when prev
-           (destructuring-bind (cx cy r) now
-             (destructuring-bind (pcx pcy pr) prev
-               (let ((dscale (if (> pr 1d-6) (/ r pr) 1.0d0))
-                     (dx (- cx pcx)) (dy (- cy pcy)))
-                 (funcall (on-live s) (list :scroll dx dy cx cy))
-                 (when (> (abs (- dscale 1.0d0)) 1d-4)
-                   (funcall (on-live s) (list :pinch dscale cx cy)))))))
-         (setf (mt-prev s) now))))))
+(defun df* (x) (coerce x 'double-float))   ; touchtoy points are double-float
 
 ;;; ============================================================
-;;; Overlap grouping (for multi-finger discrete gestures)
+;;; Overlap grouping (for multi-finger resolution)
 ;;; ============================================================
 
 (defun strokes-overlap-p (a b)
@@ -132,7 +94,7 @@
     (nreverse group)))
 
 ;;; ============================================================
-;;; Emit (discrete channel)
+;;; Resolution (release-time)
 ;;; ============================================================
 
 (defmethod unschedule-emit ((s input-session))
@@ -150,8 +112,8 @@
     (emit-now s)))
 
 (defun group-modifier-p (st group)
-  "STROKE acts as a modifier if it is stationary AND either held long, or it
-   was still down while another finger drew a moving stroke (concurrency)."
+  "A stroke acts as a DJ modulator (held left hand) if it is stationary AND
+   either held long, or still down while another finger drew a moving stroke."
   (and (stroke-is-stationary-p st)
        (or (>= (stroke-duration st) *tap-max-ms*)
            (some (lambda (other)
@@ -160,29 +122,44 @@
                         (strokes-overlap-p st other)))
                  group))))
 
+(defun zoned-p (s) (and (session-width s) (session-height s)))
+
+(defun zone-of (s x y)
+  (compute-zone x y (session-width s) (session-height s)))
+
 (defmethod emit-now ((s input-session))
   (let ((group (take-overlapping-group (history s))))
     (when group
-      ;; drop strokes already consumed by the live channel (drag/scroll)
-      (let* ((clean  (remove-if #'stroke-consumed group))
-             (mods   (remove-if-not (lambda (st) (group-modifier-p st clean)) clean))
-             (moving (set-difference clean mods))
+      (let* ((mods   (remove-if-not (lambda (st) (group-modifier-p st group)) group))
+             (moving (set-difference group mods))
              (tokens '()))
-        ;; modifier (held) fingers -> spatial-context tokens
+        ;; modulator fingers -> :modifier tokens, each carrying its zone
         (dolist (m mods)
-          (let ((p (first (stroke-points m))))
-            (push (make-instance 'modifier
-                                 :position (list (point-x p) (point-y p))) tokens)))
-        ;; moving fingers -> gestures
+          (let* ((p (first (stroke-points m)))
+                 (mod (make-instance 'modifier :position (list (point-x p) (point-y p)))))
+            (when (zoned-p s)
+              (setf (gesture-zone mod) (zone-of s (point-x p) (point-y p))))
+            (push mod tokens)))
+        ;; moving fingers -> classified gesture tokens
         (cond
           ((= (length moving) 0))
           ((= (length moving) 1)
            (setf tokens (append tokens (classify (first moving)))))
           (t
            (let ((mt (classify-multitouch moving)))
-             (setf tokens (append tokens
-                                  (if mt mt (mapcan #'classify moving)))))))
+             (setf tokens (append tokens (if mt mt (mapcan #'classify moving)))))))
+        ;; zones on position-bearing base tokens (dots)
+        (when (zoned-p s)
+          (dolist (tok tokens)
+            (when (typep tok 'dot)
+              (let ((p (first (gesture-points tok))))
+                (when p
+                  (setf (gesture-zone tok) (zone-of s (point-x p) (point-y p))))))))
         (setf tokens (nreverse tokens)
-              (saw-overlap s) nil
               (last-gesture s) tokens)
-        (funcall (on-emit s) tokens)))))
+        (let ((mod-state (list :finger-count (length mods)
+                               :modifiers (remove-if-not
+                                            (lambda (tok) (eq (gesture-kind tok) :modifier))
+                                            tokens))))
+          (setf (last-modulator-state s) mod-state)
+          (funcall (on-resolve s) tokens mod-state))))))
