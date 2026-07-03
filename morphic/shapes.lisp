@@ -4,81 +4,56 @@
 ;;; Shape morphs — the 2D vector primitives, SDF-shaded.
 ;;;
 ;;; Each shape is a morph AND a Trial shader-entity. It renders itself
-;;; by drawing a quad and evaluating an analytic SDF in the fragment
-;;; shader (resolution-independent, anti-aliased via fwidth). This is
-;;; the "modern, GL-minded" vector path: no CPU tessellation, smooth
-;;; at any zoom, symmetric with the 3D SDF story.
+;;; by drawing a unit quad and evaluating an analytic SDF in the fragment
+;;; shader (resolution-independent, anti-aliased via fwidth) — the
+;;; "modern, GL-minded" vector path: no CPU tessellation, smooth at any
+;;; zoom, symmetric with the 3D SDF story.
 ;;;
-;;; A morph's own affine TRANSFORM (rotate/scale) and its BOUNDS
-;;; (position+size) are written into Trial's model matrix at render
-;;; time, so the SDF fragment shader sees clean local coords on the
-;;; unit quad. Owner transforms compose via Trial's apply-transforms.
+;;; Positioning is done the Trial-manual way: shapes inherit GL-MORPH
+;;; (a transformed-entity), and GL-MORPH's APPLY-TRANSFORMS writes the
+;;; morph's bounds+affine into the model-matrix via translate/scale/
+;;; rotate. Uniforms are set in UPDATE-UNIFORMS :AFTER (the manual's
+;;; prescribed method), not in RENDER :BEFORE.
 ;;;
 ;;; These also implement PAINT-ON for the recording canvas (export /
 ;;; headless), keeping the tree backend-neutral.
 ;;; ============================================================
 
-;;; --- transform sync: morph -> Trial model matrix -----------
-;;;
-;;; Our morphs use BOUNDS (top-left + size, +Y down) + a TRANSFORM
-;;; (rotate/scale). Trial's model matrix is +Y up, center-origin. We
-;;; build: translate to bounds-center (in y-up pixel space), rotate
-;;; about Z, scale by (w*sy, h*sx) to size the unit quad.
-
-(defun %sync-model-matrix (morph)
-  (let* ((b (bounds morph))
-         (cx (+ (rect-x b) (* 0.5 (rect-w b))))
-         (cy-yup (- (- (rect-h b) (rect-y b))    ; trial y = H - top
-                    (* 0.5 (rect-h b))))
-         (tr (morph-transform morph))
-         (m (model-matrix)))
-    (midentity m)
-    (nm* m (mtranslation (vec cx cy-yup 0.0)))
-    (unless (zerop (transform-rotate tr))
-      (nm* m (mrotation +vz+ (transform-rotate tr))))
-    (nm* m (mscaling (vec (* (rect-w b) (transform-sx tr))
-                          (* (rect-h b) (transform-sy tr))
-                          1.0)))
-    m))
-
-(defun midentity (m)
-  "Set a 4x4 matrix M to identity in place. (Trial's math hasmeye only at
-  construct time; this reuses an existing matrix.)"
-  (let ((a (marr m)))
-    (loop for i below 16 do (setf (aref a i) 0.0f0))
-    (setf (aref a 0) 1.0f0 (aref a 5) 1.0f0
-          (aref a 10) 1.0f0 (aref a 15) 1.0f0))
-  m)
+(define-pool morphic)
 
 ;;; --- the colored-quad base shared by shapes ----------------
+;;;
+;;; FILL is the public name for the shape's color; it reads/writes the
+;;; COLOR slot inherited from colored-entity (which already feeds the
+;;; objectcolor uniform via colored-entity's own update-uniforms path).
 
-(define-shader-entity sdf-shape (vertex-entity colored-entity standalone-shader-entity morph)
+(define-shader-entity sdf-shape (vertex-entity colored-entity standalone-shader-entity gl-morph)
   ((vertex-array :initform (// 'trial 'unit-square))
-   (fill :initarg :fill :initform (vec 0.8 0.8 0.8 1.0) :accessor fill)
-   (stroke-color :initarg :stroke-color :initform nil :accessor stroke-color)
+   (color :initarg :fill :initform (vec 0.8 0.8 0.8 1.0))
+   (corner-radius :initarg :corner-radius :initform 0.0 :accessor corner-radius)
    (stroke-width :initarg :stroke-width :initform 0.0 :accessor stroke-width)
-   (corner-radius :initarg :corner-radius :initform 0.0 :accessor corner-radius))
+   (stroke-color :initarg :stroke-color :initform (vec 0 0 0 0) :accessor stroke-color))
   (:default-initargs :bounds (make-rect 0 0 50 50)))
 
-;; keep colored-entity's 'color slot in sync with our FILL (for the
-;; objectcolor uniform), so users can set either.
-(defmethod (setf fill) :after (new-fill (s sdf-shape))
-  (setf (slot-value s 'color) new-fill))
+;; FILL is the user-facing accessor; it aliases the inherited COLOR slot
+;; (trial:colored-entity's COLOR), so colored-entity's objectcolor wiring
+;; works for free and there's no second source of truth. QUALIFY color as
+;; trial:color — our package shadows COLOR, so the bare symbol would
+;; resolve to the (undefined) shadowed one.
+(defmethod fill ((s sdf-shape)) (trial:color s))
+(defmethod (setf fill) (new-fill (s sdf-shape)) (setf (trial:color s) new-fill))
 
-(defmethod render :before ((s sdf-shape) (program shader-program))
-  ;; Write this morph's bounds+transform into Trial's model matrix. (We do
-  ;; NOT call apply-transforms here: standalone-shader-entities are drawn
-  ;; directly, and our transform already encodes the morph's own placement.
-  ;; Owner-transform composition is cut 2.)
-  (%sync-model-matrix s)
-  (setf (uniform program "objectcolor") (fill s))
+;; SDF uniforms (objectcolor is already set by colored-entity). Set in
+;; UPDATE-UNIFORMS :AFTER — the manual's prescribed method
+;; (docs/shaders.mess) — not in RENDER :BEFORE.
+(defmethod update-uniforms :after ((s sdf-shape) program)
   (setf (uniform program "morph_corner_radius") (corner-radius s))
   (setf (uniform program "morph_stroke_width") (stroke-width s))
-  (setf (uniform program "morph_stroke_color")
-        (or (stroke-color s) (vec 0 0 0 0))))
+  (setf (uniform program "morph_stroke_color") (stroke-color s)))
 
 ;; The SDF fragment shader. The unit quad spans [-0.5,0.5] in local xy;
-;; we compute the rounded-box SDF in that space and color inside.
+;; we compute the rounded-box SDF in that space and color inside. AA via
+;; fwidth; stroke band optional. (objectcolor comes from colored-entity.)
 (define-class-shader (sdf-shape :fragment-shader)
   "uniform vec4 objectcolor;
    uniform float morph_corner_radius;

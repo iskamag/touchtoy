@@ -7,7 +7,11 @@
 
 (defpackage #:touchtoy-morphic-tests
   (:use #:cl #:fiveam #:touchtoy-morphic)
-  (:shadow #:fill #:text #:color #:background #:transform #:handle #:run)
+  ;; morphic's fill/text/color/background/accessors shadow the CL ones; pull
+  ;; morphic's versions in explicitly to avoid the CL conflict (don't shadow
+  ;; them here, since we WANT morphic's accessors).
+  (:shadowing-import-from #:touchtoy-morphic #:fill #:text #:color #:background)
+  (:shadow #:run)  ; fiveam also exports run
   (:import-from #:org.shirakumo.fraf.math #:vec #:vec3 #:vx #:vy #:vz)
   (:import-from #:touchtoy-morphic #:build-inspector
                 #:slot-editor-slot-name #:slot-editor-target)

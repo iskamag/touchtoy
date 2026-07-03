@@ -14,10 +14,8 @@
 ;;;   *SELECTED*  — the morph currently under a halo (or nil)
 ;;; ============================================================
 
-(defvar *world* nil
-  "The active world-morph, bound while the world runs. Listener/REPL use it.")
-(defvar *selected* nil
-  "The morph the halo currently wraps (or nil).")
+;;; *WORLD* and *SELECTED* are defined in morph.lisp (they're referenced
+;;; by the listener, which loads before this file).
 
 (define-shader-entity world-morph (gl-background-morph)
   ((last-pointer :accessor world-last-pointer :initform (vec 0 0)))
@@ -25,11 +23,6 @@
                      :fill (vec 0.12 0.12 0.16 1.0))
   (:documentation "The root morph of a morphic world. Hosts user morphs and
   bridges pointer/gesture events from the touchtoy capture engine."))
-
-(defvar *world* nil
-  "The active world-morph, bound while the world runs. Listener/REPL use it.")
-(defvar *selected* nil
-  "The morph the halo currently wraps (or nil).")
 
 ;;; --- pointer dispatch --------------------------------------
 

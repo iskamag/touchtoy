@@ -19,25 +19,24 @@
   (let ((b (bounds m)))
     (fill-rect c (rect-x b) (rect-y b) (rect-w b) (rect-h b) :fill (fill m))))
 
-;;; A background that ALSO renders in GL. (We compose the GL shape for
-;;; visibility; in a fuller impl background-morph would just paint-on and
-;;; the renderer would handle it. For cut 1 we give it a real shape.)
+;;; A background that ALSO renders in GL — a solid filled rect behind
+;;; its children. Positioning is done by GL-MORPH's apply-transforms
+;;; (inherited via the GL-MORPH superclass); color comes from the
+;;; colored-entity COLOR slot, aliased as FILL.
 (define-shader-entity gl-background-morph
-    (vertex-entity colored-entity standalone-shader-entity background-morph)
+    (vertex-entity colored-entity standalone-shader-entity gl-morph)
   ((vertex-array :initform (// 'trial 'unit-square))
-   (color :initarg :fill :initform (vec 0.15 0.15 0.18 1.0) :accessor fill))
-  (:default-initargs :bounds (make-rect 0 0 800 600)))
+   (color :initarg :fill :initform (vec 0.15 0.15 0.18 1.0)))
+  (:default-initargs :bounds (make-rect 0 0 800 600))
+  (:documentation "A solid-filled background morph that renders via a Trial
+  shader-pass. FILL aliases its COLOR slot."))
 
-(defmethod render :before ((m gl-background-morph) (program shader-program))
-  (apply-transforms m)
-  (let* ((b (bounds m))
-         (cx (+ (rect-x b) (* 0.5 (rect-w b))))
-         (cy-yup (- (* -1.0 (rect-y b)) (* -0.5 (rect-h b))))
-         (mat (model-matrix)))
-    (midentity mat)
-    (nm* mat (mtranslation (vec cx cy-yup 0.0)))
-    (nm* mat (mscaling (vec (rect-w b) (rect-h b) 1.0)))
-    (setf (uniform program "objectcolor") (fill m))))
+(defmethod fill ((m gl-background-morph)) (trial:color m))
+(defmethod (setf fill) (new-fill (m gl-background-morph)) (setf (trial:color m) new-fill))
+
+(defmethod paint-on ((m gl-background-morph) (c canvas))
+  (let ((b (bounds m)))
+    (fill-rect c (rect-x b) (rect-y b) (rect-w b) (rect-h b) :fill (fill m))))
 
 (defclass border-morph (morph)
   ((color :initarg :color :initform (vec 0.4 0.4 0.45 1.0) :accessor color)

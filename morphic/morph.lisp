@@ -183,3 +183,42 @@
     (paint-on m canvas)
     (dolist (child (submorphs m))
       (paint-tree child canvas))))
+
+;;; --- Trial bridge: morph bounds/affine -> Trial model-matrix ---
+;;;
+;;; Per the Trial manual (docs/internals/transforms.mess): the rendering
+;;; pass calls APPLY-TRANSFORMS inside a WITH-PUSHED-MATRIX for each
+;;; entity, and APPLY-TRANSFORMS should act on the *model-matrix* via the
+;;; documented verbs (translate / scale / rotate). This is the manual-
+;;; correct place to position a morph — NOT a hand-rolled matrix poke in
+;;; RENDER :BEFORE (which fights the pipeline's own per-entity matrix
+;;; management).
+;;;
+;;; GL-MORPH is the join of the (pure-CL) morph capability and Trial's
+;;; transformed-entity, used by every shape/background morph that renders
+;;; via a shader-pass. Its APPLY-TRANSFORMS composes with transformed-
+;;; entity's own and centralises the ONE coordinate-convention flip:
+;;; morph bounds are top-left / +Y down, Trial's 2d-camera is bottom-left
+;;; / +Y up, so center.y = H - top - h/2. The flip lives here and ONLY here.
+
+(defclass gl-morph (morph-mixin trial:transformed-entity) ()
+  (:documentation "The Trial join for renderable morphs. Combines the morph
+  capability (bounds/owner/submorphs/transform) with Trial's transformed-
+  entity, so the rendering pipeline positions the morph via the standard
+  apply-transforms machinery."))
+
+(defmethod apply-transforms progn ((m gl-morph))
+  (let* ((b (bounds m))
+         (af (morph-transform m))
+         (cx (+ (rect-x b) (* 0.5 (rect-w b))))
+         (cy (- (rect-h b) (rect-y b) (* 0.5 (rect-h b))))
+         (sx (* (rect-w b) (transform-sx af)))
+         (sy (* (rect-h b) (transform-sy af))))
+    ;; translate to the morph's center (in Trial's y-up pixel space),
+    ;; rotate about Z (negated: the y-flip inverts chirality), then
+    ;; scale the unit quad up to w x h.
+    (trial:translate-by cx cy 0.0 (model-matrix))
+    (unless (zerop (transform-rotate af))
+      (trial:rotate-by 0.0 0.0 1.0 (- (transform-rotate af)) (model-matrix)))
+    (trial:scale-by sx sy 1.0 (model-matrix))))
+

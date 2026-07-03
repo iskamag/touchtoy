@@ -9,10 +9,13 @@
                 #:gesture-points #:point-x #:point-y)
   ;; Shadow CL standard symbols we redefine as slot accessors (these are
   ;; package-locked in CL, so shadowing is REQUIRED). These are NOT Trial
-  ;; symbols, so shadowing them does not break Trial's context init
-  ;; (shadowing transform/bounds/handle DID — those stay unshadowed and
-  ;; our accessors are renamed morph-transform instead).
+  ;; symbols, so shadowing them does not break Trial's context init.
   ;; Also shadow launch (trial:launch is a generic we wrap for morphic-main).
+  ;; NOTE: we do NOT shadow transform/bounds/handle — those are Trial
+  ;; symbols, and shadowing them broke Trial context init (infinite
+  ;; recursion during launch). Our own transform struct is named AFFINE
+  ;; and the morph slot accessor is MORPH-TRANSFORM to dodge Trial's
+  ;; transform gizmo. bounds/handle extend Trial's generics instead.
   (:shadow #:fill #:text #:color #:background #:launch)
   ;; --- math helpers (this package; vec/mat come from Trial's math) ---
   (:export #:make-rect #:rect-x #:rect-y #:rect-w #:rect-h #:rect-right #:rect-bottom
@@ -25,7 +28,7 @@
            #:canvas-begin #:canvas-end
            #:padding #:spacing #:thickness)
   ;; --- the morph core ---
-  (:export #:morph #:morph-mixin
+  (:export #:morph #:morph-mixin #:gl-morph
            #:owner #:submorphs #:bounds #:morph-transform #:dirty-p #:mark-dirty #:clear-dirty
            #:add-submorph #:remove-submorph #:remove-from-owner
            #:frontmost-at #:map-morphs #:map-morphs-including-self
