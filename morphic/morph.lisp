@@ -1,0 +1,185 @@
+(in-package #:touchtoy-morphic)
+
+;;; ============================================================
+;;; Morphs — the live, composable, directly-manipulable objects.
+;;;
+;;; A morph is a node in a display tree: it has BOUNDS (a rect in its
+;;; owner's local coords), an affine TRANSFORM mapping its own local
+;;; space, a list of SUBMORPHS, and a back-pointer to its OWNER. The
+;;; three protocols every morph answers:
+;;;
+;;;   PAINT-ON (morph canvas)   record vector draw commands (no GL)
+;;;   HANDLE   (morph event)    dispatch an input event; default bubbles up
+;;;   LAYOUT   (morph available) arrange this morph's submorphs
+;;;
+;;; Hit-testing walks the tree frontmost-first in LOCAL coords, so the
+;;; protocols above are transform-agnostic: a morph reasons about its
+;;; children in its own space, and only the world root projects to GL.
+;;;
+;;; This file is pure CL — no Trial yet. The Trial join (so morphs can
+;;; live in a Trial scene and draw through a shader-pass) happens in
+;;; world.lisp by mixing trial:entity into the morph root. Everything
+;;; structural — the tree, hit-testing, the protocols — works headless.
+;;; ============================================================
+
+;;; --- events ------------------------------------------------
+
+(defvar *world* nil
+  "The active world-morph, bound while the world runs. Listener/REPL use it.")
+(defvar *selected* nil
+  "The morph the halo currently wraps (or nil).")
+
+(defclass morph-event () ())
+(defclass pointer-event (morph-event)
+  ((position :initarg :position :reader pointer-event-position :type vec2)
+   (button :initarg :button :initform nil :reader button)
+   (modifiers :initarg :modifiers :initform nil :reader modifiers)))
+(defclass keyboard-event (morph-event)
+  ((key :initarg :key :reader event-key)
+   (modifiers :initarg :modifiers :initform nil :reader modifiers)))
+
+(defun meta-event-p (event)
+  "Was a modifier (alt) held? Used by the world to trigger a halo."
+  (find :alt (modifiers event)))
+
+;;; --- the morph-mixin (capability, not the root) ------------
+
+(defclass morph-mixin ()
+  ((bounds    :accessor bounds   :initarg :bounds   :initform (make-rect 0 0 0 0))
+   (owner     :accessor owner    :initform nil)
+   (submorphs :accessor submorphs :initform nil)
+   (transform :accessor morph-transform :initarg :transform :initform (identity-transform))
+   (dirty-p   :accessor dirty-p  :initform t)
+   (%local-hit-cache :accessor %local-hit-cache :initform nil))
+  (:documentation "The morph capability: bounds + tree + transform + dirty flag."))
+
+(defun mark-dirty (m &optional (propagate-up t))
+  "Mark M as needing repaint (and re-layout). Propagates up so ancestors
+  repaint too; layout propagation is the owner's LAYOUT method to handle."
+  (setf (dirty-p m) t)
+  (when (and propagate-up (owner m))
+    (mark-dirty (owner m))))
+
+(defun clear-dirty (m)
+  (setf (dirty-p m) nil))
+
+;;; --- tree operations ---------------------------------------
+
+(defun add-submorph (parent child &key (index nil indexp))
+  "Insert CHILD into PARENT's submorphs (front = start of list = drawn first;
+  back = end = drawn last/on top). Reparents CHILD from any previous owner.
+  Returns CHILD."
+  (when (owner child) (remove-from-owner child))
+  (let ((subs (submorphs parent)))
+    (cond ((and indexp index (plusp index))
+           ;; insert at INDEX: splice into the list non-destructively
+           (let* ((n (min index (length subs)))
+                  (tail (nthcdr (1- n) subs)))
+             (setf (cdr tail) (cons child (cdr tail)))))
+          ((and indexp index (zerop index))
+           (push child (submorphs parent)))
+          (t
+           (setf (submorphs parent) (nconc subs (list child))))))
+  (setf (owner child) parent)
+  (mark-dirty parent)
+  child)
+
+(defun remove-submorph (parent child)
+  "Remove CHILD from PARENT. Returns CHILD (or NIL if it wasn't there)."
+  (setf (submorphs parent) (delete child (submorphs parent)))
+  (when (eq (owner child) parent) (setf (owner child) nil))
+  (mark-dirty parent)
+  child)
+
+(defun remove-from-owner (child)
+  (when (owner child) (remove-submorph (owner child) child))
+  child)
+
+;;; --- hit-testing -------------------------------------------
+;;;
+;;; Children are kept frontmost-last (index 0 is backmost). To find the
+;;; topmost morph at a world point, we descend from the root, at each
+;;; node checking its children front-to-back (reverse submorphs order),
+;;; and the node itself last. The check is in the NODE's local coords
+;;; for its children: a child's bounds are stored in the node's space.
+
+(defun frontmost-at (morph lx ly)
+  "Topmost submorph of MORPH (frontmost = last in submorphs) whose LOCAL
+  bounds contain local point (LX,LY), after accounting for each child's
+  own transform. Returns the child morph (descended into) or MORPH itself.
+  MORPH's own transform is NOT applied — the caller must already be in
+  MORPH's local space."
+  (loop for child in (reverse (submorphs morph))
+        ;; project the local point into the child's coordinate frame
+        for (cx cy) = (multiple-value-list (transform-point-into (morph-transform child) lx ly))
+        when (rect-contains-p (bounds child) cx cy)
+          do (return (frontmost-at child cx cy))
+        finally (return morph)))
+
+(defun map-morphs (fn morph)
+  "Apply FN to each SUBMORPH of MORPH (not MORPH itself), depth-first."
+  (dolist (child (submorphs morph)) (funcall fn child) (map-morphs fn child)))
+
+(defun map-morphs-including-self (fn morph)
+  (funcall fn morph)
+  (map-morphs fn morph))
+
+;;; --- the three protocols -----------------------------------
+
+(defgeneric paint-on (morph canvas)
+  (:documentation "Record vector draw commands into CANVAS. Default: do
+  nothing special; the owner's PAINT-ON usually draws a background, then
+  children are painted by the renderer. Subclasses override to draw shape.")
+  (:method ((m morph-mixin) canvas) (declare (ignore canvas)) (values)))
+
+(defgeneric handle (morph event)
+  (:documentation "Dispatch EVENT to MORPH. Default: bubble up to owner.
+  Subclasses override to react; call (call-next-method) to keep bubbling.")
+  (:method ((m morph-mixin) (event morph-event))
+    (when (owner m) (handle (owner m) event))))
+
+(defgeneric layout (morph available)
+  (:documentation "Arrange MORPH's submorphs within AVAILABLE (a rect in
+  MORPH's local space). Default: leave submorphs' bounds alone (they're
+  positioned manually). Layout morphs override to stack/flow their children.")
+  (:method ((m morph-mixin) (available rect)) (declare (ignore available)) (values)))
+
+;;; Convenience pointer-event handlers — override these in subclasses
+;;; instead of dispatching on event types. They default to bubbling.
+(defgeneric pointer-enter (morph) (:method ((m morph-mixin)) (values)))
+(defgeneric pointer-leave (morph) (:method ((m morph-mixin)) (values)))
+(defgeneric pointer-down (morph event)
+  (:method ((m morph-mixin) (event pointer-event))
+    (when (owner m) (pointer-down (owner m) event))))
+(defgeneric pointer-move (morph event)
+  (:method ((m morph-mixin) (event pointer-event))
+    (when (owner m) (pointer-move (owner m) event))))
+(defgeneric pointer-up (morph event)
+  (:method ((m morph-mixin) (event pointer-event))
+    (when (owner m) (pointer-up (owner m) event))))
+
+(defmethod handle :before ((m morph-mixin) (event pointer-event))
+  ;; Route the convenient pointer-* hooks, but only on the actual target.
+  ;; (Bubbling for unhandled events happens in the explicit HANDLE methods above.)
+  nil)
+
+;;; --- the morph root (pure-CL; Trial join is in world.lisp) --
+
+(defclass morph (morph-mixin) ()
+  (:documentation "The base morph. Subclass this, or one of the shape/layout
+  morphs. To host morphs in a Trial scene, see WORLD-MORPH (world.lisp) which
+  mixes in the Trial entity/transform pieces."))
+
+;;; --- painting the tree (backend-neutral traversal) ---------
+
+(defgeneric paint-tree (morph canvas)
+  (:documentation "Paint MORPH then its submorphs (back-to-front) into CANVAS.
+  This is the traversal the renderer drives; backends just implement the
+  canvas protocol. MORPH's own transform is applied around the children.")
+  (:method ((m morph) canvas)
+    ;; A morph paints its own content, then its children on top. The transform
+    ;; applies to both so children inherit the parent's placement. Backends
+    ;; push the matrix; here we don't (the canvas protocol is stateless for now).
+    (paint-on m canvas)
+    (dolist (child (submorphs m))
+      (paint-tree child canvas))))
