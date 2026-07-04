@@ -207,25 +207,29 @@
 ;;; Resampling & smoothing
 
 (defun resample-list (points n)
-  (let ((len (path-length points)))
-    (if (or (< (length points) 2) (< len 1d-6))
-        (copy-list points)
-        (let* ((interval (/ len (1- n)))
-               (out (list (first points))) (acc 0.0d0)
-               (a (first points)) (rest (rest points)))
-          (flet ((interp (p q tv)
-                   (make-point :x (+ (point-x p) (* tv (- (point-x q) (point-x p))))
-                               :y (+ (point-y p) (* tv (- (point-y q) (point-y p))))
-                               :t (+ (point-t p) (* tv (- (point-t q) (point-t p)))))))
-            (loop while rest do
-              (let* ((b (first rest)) (d (distance a b)))
-                (if (>= (+ acc d) interval)
-                    (let ((tv (/ (- interval acc) (max d 1d-9))))
-                      (setf a (interp a b tv)) (push a out) (setf acc 0.0d0))
-                    (progn (incf acc d) (setf a b) (pop rest)))))
-            (let ((res (nreverse out)))
-              (if (>= (length res) n) (subseq res 0 n)
-                  (append res (list (car (last points)))))))))))
+  (let* ((len (path-length points))
+         (interval (/ len (1- n)))
+         (out (list (first points)))
+         (acc 0.0d0)
+         (a (first points))
+         (rest (rest points)))
+
+    (when (or (< (length points) 2) (< len 1d-6))
+      (return-from resample-list (copy-list points)))
+
+    (flet ((interp (p q tv)
+             (make-point :x (+ (point-x p) (* tv (- (point-x q) (point-x p))))
+                         :y (+ (point-y p) (* tv (- (point-y q) (point-y p))))
+                         :t (+ (point-t p) (* tv (- (point-t q) (point-t p)))))))
+      (loop while rest do
+        (let* ((b (first rest)) (d (distance a b)))
+          (if (>= (+ acc d) interval)
+              (let ((tv (/ (- interval acc) (max d 1d-9))))
+                (setf a (interp a b tv)) (push a out) (setf acc 0.0d0))
+              (progn (incf acc d) (setf a b) (pop rest))))))
+    (let ((res (nreverse out)))
+      (if (>= (length res) n) (subseq res 0 n)
+          (append res (list (car (last points))))))))
 
 (defun resample (stroke n)
   (make-stroke :points (resample-list (stroke-points stroke) n)
@@ -248,14 +252,14 @@
   (when (null (rest points)) (return-from point-at-arclen (first points)))
   (let ((acc 0.0d0))
     (loop for (a b) on points while b do
-      (let ((d (distance a b)))
-        (when (>= (+ acc d) target)
-          (let ((tv (/ (- target acc) (max d 1d-9))))
-            (return-from point-at-arclen
-              (make-point :x (+ (point-x a) (* tv (- (point-x b) (point-x a))))
-                          :y (+ (point-y a) (* tv (- (point-y b) (point-y a))))))))
-        (incf acc d)))
-    (car (last points))))
+          (let* ((d (distance a b))
+                 (tv (/ (- target acc) (max d 1d-9))))
+            (when (>= (+ acc d) target)
+              (return-from point-at-arclen
+                (make-point :x (+ (point-x a) (* tv (- (point-x b) (point-x a))))
+                            :y (+ (point-y a) (* tv (- (point-y b) (point-y a)))))))
+          (incf acc d)))
+  (car (last points))))
 
 ;;; 1  Primitive classification
 
@@ -479,24 +483,26 @@
         :half-scratch))))
 
 (defun find-chord-transversal (v cx cy rmean &key (straight-thresh 0.88d0))
-  "Longest straight run through the disk with endpoints on the boundary
-   (radius >= 0.6 rmean) dipping into the interior (min radius < 0.5 rmean).
-   Returns (i j run) or NIL."
   (let* ((n (length v))
          (c (make-point :x cx :y cy))
+         (r (map 'vector (lambda (p) (distance p c)) v))
+         (threshold (* 0.6d0 rmean))
+         (min-rad-thresh (* 0.5d0 rmean))
          (best nil))
-    (flet ((rad (k) (distance (aref v k) c)))
-      (dotimes (i n)
+    (dotimes (i n)
+      (when (>= (aref r i) threshold)
         (loop for j from (+ i 4) below n
-              when (and (>= (rad i) (* 0.6d0 rmean))
-                        (>= (rad j) (* 0.6d0 rmean)))
-              do (let* ((run (loop for k from i to j collect (aref v k)))
-                        (rmin (loop for k from i to j minimize (rad k))))
+              when (>= (aref r j) threshold)
+              do (multiple-value-bind (run rmin)
+                     (loop for k from i to j
+                           collect (aref v k) into run
+                           minimize (aref r k) into rmin
+                           finally (return (values run rmin)))
                    (when (and (> (straightness run) straight-thresh)
-                              (< rmin (* 0.5d0 rmean)))
-                     (when (or (null best)
-                               (> (- j i) (- (second best) (first best))))
-                       (setf best (list i j run))))))))
+                              (< rmin min-rad-thresh)
+                              (or (null best)
+                                  (> (- j i) (- (second best) (first best)))))
+                     (setf best (list i j run)))))))
     best))
 
 (defun %try-pluto-chord (points thresh signed-orig)
@@ -576,37 +582,34 @@
 ;;; 5  Whole-stroke detection
 
 (defun try-whole-stroke (pts pts-sharp momentum-events)
-  "Attempt single-gesture (un-split) classification: double-traversal
-   scratch, Pluto (loop + chord), or plain circle/oval.  Returns NIL
-   to let CLASSIFY-SEGMENTS handle it."
   (let ((has-stop (loop for e in momentum-events thereis (eq (cdr e) :stop))))
-    (multiple-value-bind (cs-ratio cs-gross cs-signed) (centroid-orbit pts)
-      (when (and (>= cs-gross (* 3.5d0 pi))
-                 (>= cs-ratio *circle-min-radius-ratio*)
-                 (< (straightness pts) *loop-max-straightness*))
-        (return-from try-whole-stroke
-          (if (< (abs cs-signed) (* 1.0d0 pi))
-              (let ((vertices (find-vertices pts-sharp)))
-                (if (and vertices (= (length vertices) 1))
-                    (let* ((v (first vertices))
-                           (seg-a (subseq pts 0 (1+ v)))
-                           (inner (classify-inner seg-a)))
-                      (list (make-instance 'scratch :points pts :inner inner)))
-                    (list (make-circle pts))))
-              (list (make-circle pts))))))
-    (unless (or has-stop
-                (let ((tau (windowed-turning pts-sharp)))
-                  (loop for i below (length tau)
-                        thereis (> (abs (aref tau i)) (* 0.9d0 pi)))))
-      (multiple-value-bind (chord-dir loop-pts) (circle-half-scratch-p pts)
-        (when chord-dir
-          (return-from try-whole-stroke
-            (list (make-instance 'half-scratch :points pts
-                                 :inner (make-circle loop-pts) :direction chord-dir))))))
-    (unless has-stop
-      (when (circle-orbit-p pts pts-sharp)
-        (return-from try-whole-stroke (list (make-circle pts)))))
-    nil))
+    (flet ((g (obj) (list obj)))
+      (multiple-value-bind (cs-ratio cs-gross cs-signed) (centroid-orbit pts)
+        (cond
+          ;; 1. Double-traversal loop → scratch or circle
+          ((and (>= cs-gross (* 3.5d0 pi))
+                (>= cs-ratio *circle-min-radius-ratio*)
+                (< (straightness pts) *loop-max-straightness*))
+           (if (< (abs cs-signed) pi)
+               (let ((vertices (find-vertices pts-sharp)))
+                 (if (and vertices (null (cdr vertices)))
+                     (let* ((v (car vertices))
+                            (inner (classify-inner (subseq pts 0 (1+ v)))))
+                       (g (make-instance 'scratch :points pts :inner inner)))
+                     (g (make-circle pts))))
+               (g (make-circle pts))))
+          ;; 2. Pluto (loop + chord) — no stop or sharp turn
+          ((and (not has-stop)
+                (loop with tau = (windowed-turning pts-sharp)
+                      for i below (length tau)
+                      never (> (abs (aref tau i)) (* 0.9d0 pi)))
+                (multiple-value-bind (chord-dir loop-pts) (circle-half-scratch-p pts)
+                  (when chord-dir
+                    (g (make-instance 'half-scratch :points pts
+                                      :inner (make-circle loop-pts) :direction chord-dir))))))
+          ;; 3. Plain circle — no stop
+          ((and (not has-stop) (circle-orbit-p pts pts-sharp))
+           (g (make-circle pts))))))))
 
 ;;; 6  Rewrite: adjacent segments → scratch / half-scratch
 
@@ -635,19 +638,18 @@
                       (momentum (if v-idx (momentum-at v-idx momentum-events) :unknown))
                       (kind (reversal-pair a b scale :momentum momentum)))
                  (when kind
-                   (let ((arm-a a))
-                     (let ((inner (classify-inner
-                                   (butlast arm-a (max 1 (floor (length arm-a) 8))))))
-                       (setf (nth i tokens)
-                             (if (eq kind :scratch)
-                                 (make-instance 'scratch :points (append arm-a (rest b)) :inner inner)
-                                 (make-instance 'half-scratch
-                                   :points (append arm-a (rest b)) :inner inner
-                                   :direction (chord-direction (append arm-a (rest b))))))
-                       (setf (aref merged i) :compound (aref merged j) t))))))
-    (loop for i from 0 below n
-          unless (eq (aref merged i) t)
-          collect (nth i tokens)))))
+                   (let ((inner (classify-inner
+                                 (butlast a (max 1 (floor (length a) 8))))))
+                     (setf (nth i tokens)
+                           (if (eq kind :scratch)
+                               (make-instance 'scratch :points (append a (rest b)) :inner inner)
+                               (make-instance 'half-scratch
+                                              :points (append a (rest b)) :inner inner
+                                              :direction (chord-direction (append a (rest b))))))
+                     (setf (aref merged i) :compound (aref merged j) t)))))
+      (loop for i from 0 below n
+            unless (eq (aref merged i) t)
+            collect (nth i tokens)))))
 
 ;;; 7  Segment classification
 
