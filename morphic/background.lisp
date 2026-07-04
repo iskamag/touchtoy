@@ -25,6 +25,15 @@
 (define-handler (river tick) (dt)
   (incf (river-time river) dt))
 
+;; The river is a backdrop: draw it with depth-test disabled so it never
+;; occludes morphs (which also sit at z=0). Without this, the fullscreen
+;; quad writes depth at z=0 and morphs drawn at z=0 fail the depth test.
+;; We wrap fullscreen-entity's RENDER in WITH-PUSHED-FEATURES.
+(defmethod render :around ((r river) (program shader-program))
+  (trial:with-pushed-features
+    (trial:disable-feature :depth-test)
+    (call-next-method)))
+
 (define-class-shader (river :fragment-shader)
   "
    uniform float tt = 0.0;

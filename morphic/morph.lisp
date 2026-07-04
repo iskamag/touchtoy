@@ -216,18 +216,25 @@
   apply-transforms machinery."))
 
 (defmethod apply-transforms progn ((m gl-morph))
+  ;; The Y-flip: morph bounds are top-left / +Y down (screen-like); Trial's
+  ;; 2d-camera is bottom-left / +Y up. We convert here, in the model-matrix
+  ;; (the documented place for per-entity transforms), so a morph at top-left
+  ;; (x,y) with size (w,h) centers at world (x+w/2, H-y-h/2). H is read at
+  ;; render time (the context exists); the old slot-sync bug was reading it
+  ;; at MAKE-INSTANCE time. Stage 2's camera will own this flip instead.
   (let* ((b (bounds m))
          (af (morph-transform m))
-         ;; center of bounds, in the same orientation Trial uses.
+         (H  (let ((ctx (ignore-errors (trial:context trial:+main+))))
+               (if ctx (trial:height ctx) 0.0)))
          (cx (+ (rect-x b) (* 0.5 (rect-w b))))
-         (cy (+ (rect-y b) (* 0.5 (rect-h b))))
+         (cy (- H (rect-y b) (* 0.5 (rect-h b))))
          (sx (* (rect-w b) (transform-sx af)))
          (sy (* (rect-h b) (transform-sy af))))
-    ;; translate to the morph's center, rotate about Z, scale the unit
-    ;; quad up to w x h.
     (trial:translate-by cx cy 0.0 (model-matrix))
     (unless (zerop (transform-rotate af))
-      (trial:rotate-by 0.0 0.0 1.0 (transform-rotate af) (model-matrix)))
+      ;; negate: the y-flip inverts chirality, so a +theta morph-rotate
+      ;; must rotate the other way in y-up space.
+      (trial:rotate-by 0.0 0.0 1.0 (- (transform-rotate af)) (model-matrix)))
     (trial:scale-by sx sy 1.0 (model-matrix))))
 
 ;;; --- morph-tree <-> Trial-scene sync -----------------------
