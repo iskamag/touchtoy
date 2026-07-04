@@ -190,56 +190,45 @@
     (dolist (child (submorphs m))
       (paint-tree child canvas))))
 
-;;; --- Trial bridge: morph bounds/affine -> Trial location/scaling ---
+;;; --- Trial bridge: morph bounds/affine -> Trial model-matrix ---
 ;;;
-;;; GL-MORPH joins the morph capability (bounds tree) with Trial's
-;;; transformed-entity.  Instead of a custom APPLY-TRANSFORMS that
-;;; pushes to the model-matrix (and fights transformed-entity's own
-;;; push), we sync BOUNDS -> LOCATION / SCALING so Trial's standard
-;;; transform pipeline does all the work.
+;;; Per the Trial manual (docs/internals/transforms.mess): the rendering
+;;; pass calls APPLY-TRANSFORMS inside a WITH-PUSHED-MATRIX for each
+;;; entity, and APPLY-TRANSFORMS acts on the *model-matrix* via the
+;;; documented verbs (translate / scale / rotate).  This is the only
+;;; correct place to position a morph — not a slot-sync into
+;;; location/scaling at init time (which would fight transformed-entity's
+;;; own apply-transforms and read stale context state), and not a render
+;;; :before hack.
 ;;;
-;;; Coordinate flip: morph bounds are top-left / +Y down, Trial's
-;;; 2d-camera is bottom-left / +Y up.  The morph's center in y-up
-;;; pixel space is  (x+w/2, H - y - h/2, 0).
+;;; GL-MORPH is the join of the (pure-CL) morph capability and Trial's
+;;; transformed-entity.  Its APPLY-TRANSFORMS progn method composes with
+;;; transformed-entity's own.  We emit bounds directly in Trial's
+;;; coordinate space (bottom-left origin, +Y up); the morph convention
+;;; (top-left / +Y down) is reconciled at the *world* layer, not per
+;;; morph.  Stage 2's camera replaces the screen-height assumption that
+;;; used to live here.
 
 (defclass gl-morph (morph-mixin trial:transformed-entity) ()
-  (:default-initargs
-   :location (vec 0 0 0)
-   :scaling (vec 1 1 1))
-  (:documentation "The Trial join for renderable morphs. Syncs BOUNDS
-  to the inherited LOCATION/SCALING slots so Trial's standard
-  apply-transforms pipeline positions the morph correctly."))
+  (:documentation "The Trial join for renderable morphs. Combines the morph
+  capability (bounds/owner/submorphs/transform) with Trial's transformed-
+  entity, so the rendering pipeline positions the morph via the standard
+  apply-transforms machinery."))
 
-(defmethod initialize-instance :after ((m gl-morph) &key)
-  (update-morph-transform m))
-
-(defun update-morph-transform (m)
-  "Sync M's bounds + morph-transform into Trial's location/scaling.
-  The morph transform (top-left / y-down) is converted to Trial's pixel
-  space (bottom-left / y-up)."
+(defmethod apply-transforms progn ((m gl-morph))
   (let* ((b (bounds m))
          (af (morph-transform m))
-         (x (coerce (rect-x b) 'single-float))
-         (y (coerce (rect-y b) 'single-float))
-         (w (coerce (rect-w b) 'single-float))
-         (h (coerce (rect-h b) 'single-float))
-         (ctx (ignore-errors (trial:context trial:+main+)))
-         (H (and ctx (trial:height ctx))))
-    (setf (location m) (vec (+ x (* 0.5 w))
-                            (- (or H 0) y (* 0.5 h))
-                            0.0))
-    (setf (scaling m) (vec (* w (coerce (transform-sx af) 'single-float))
-                           (* h (coerce (transform-sy af) 'single-float))
-                           1.0))
-    ;; rotation around Z (local-transform defaults to identity)
-    (let ((angle (transform-rotate af)))
-      (unless (zerop angle)
-        (setf (local-transform m)
-              (qfrom-angle +vz+ (- angle)))))))
-
-(defmethod apply-transforms :around ((m gl-morph))
-  (update-morph-transform m)
-  (call-next-method))
+         ;; center of bounds, in the same orientation Trial uses.
+         (cx (+ (rect-x b) (* 0.5 (rect-w b))))
+         (cy (+ (rect-y b) (* 0.5 (rect-h b))))
+         (sx (* (rect-w b) (transform-sx af)))
+         (sy (* (rect-h b) (transform-sy af))))
+    ;; translate to the morph's center, rotate about Z, scale the unit
+    ;; quad up to w x h.
+    (trial:translate-by cx cy 0.0 (model-matrix))
+    (unless (zerop (transform-rotate af))
+      (trial:rotate-by 0.0 0.0 1.0 (transform-rotate af) (model-matrix)))
+    (trial:scale-by sx sy 1.0 (model-matrix))))
 
 ;;; --- morph-tree <-> Trial-scene sync -----------------------
 ;;;

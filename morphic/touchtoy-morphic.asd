@@ -23,4 +23,5 @@
                (:file "inspector")
                (:file "listener")
                (:file "world")
+               (:file "background")
                (:file "main")))

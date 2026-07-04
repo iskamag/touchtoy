@@ -32,7 +32,9 @@
    (color :initarg :fill :initform (vec 0.8 0.8 0.8 1.0))
    (corner-radius :initarg :corner-radius :initform 0.0 :accessor corner-radius)
    (stroke-width :initarg :stroke-width :initform 0.0 :accessor stroke-width)
-   (stroke-color :initarg :stroke-color :initform (vec 0 0 0 0) :accessor stroke-color))
+   (stroke-color :initarg :stroke-color :initform (vec 0 0 0 0) :accessor stroke-color)
+   (glow-strength :initarg :glow-strength :initform 0.3
+                  :accessor glow-strength))
   (:default-initargs :bounds (make-rect 0 0 50 50)))
 
 ;; FILL is the user-facing accessor; it aliases the inherited COLOR slot
@@ -50,6 +52,7 @@
   (setf (uniform program "morph_corner_radius") (corner-radius s))
   (setf (uniform program "morph_stroke_width") (stroke-width s))
   (setf (uniform program "morph_stroke_color") (stroke-color s))
+  (setf (uniform program "morph_glow_strength") (glow-strength s))
   (setf (uniform program "morph_shape_kind")
         (if (typep s 'ellipse-morph) 1 0)))
 
@@ -72,6 +75,7 @@
    uniform float morph_corner_radius;
    uniform float morph_stroke_width;
    uniform vec4  morph_stroke_color;
+   uniform float morph_glow_strength;
    uniform int   morph_shape_kind;
    in vec2 v_local_position;
 
@@ -90,14 +94,31 @@
      }
      float aa = fwidth(d);
      float alpha = 1.0 - smoothstep(-aa, aa, d);
+
+     // base fill (translucent for the glass look) + optional stroke
+     vec4 base;
      if (morph_stroke_width > 0.0){
        float sd = abs(d) - morph_stroke_width * 0.5;
        float sa = 1.0 - smoothstep(-aa, aa, sd);
-       color = mix(objectcolor, morph_stroke_color, sa);
-       color.a = max(alpha, sa);
+       base = mix(objectcolor, morph_stroke_color, sa);
+       base.a = max(alpha * objectcolor.a, sa);
      } else {
-       color = vec4(objectcolor.rgb, objectcolor.a * alpha);
+       base = vec4(objectcolor.rgb, objectcolor.a * alpha);
      }
+
+     // glass edge: a Fresnel-ish highlight just inside the surface, sold as
+     // a bright rim where the shape 'faces' the viewer.
+     float rim = 1.0 - smoothstep(-0.06, 0.0, d);   // bright just inside d=0
+     vec3 edge = vec3(0.722, 0.871, 0.922) * rim;   // #b8deeb-ish
+
+     // soft outer glow: the SDF distance *outward* fades a halo. Cheap.
+     float glow = smoothstep(0.0, 0.18, d) * (1.0 - smoothstep(0.0, 0.18, d));
+     glow = exp(-d * 18.0);                          // exponential falloff outside
+     glow = clamp(glow, 0.0, 1.0) * morph_glow_strength;
+     vec3 glowCol = vec3(0.310, 0.839, 0.769);      // #4fd6c4 bioluminescent
+
+     vec3 col = base.rgb + edge * alpha * 0.45 + glowCol * glow;
+     color = vec4(col, max(base.a, glow * 0.6));
    }")
 
 ;;; --- concrete shapes ---------------------------------------

@@ -22,35 +22,32 @@
   ;; 2D pixel-space camera (origin bottom-left, 1 unit = 1 px).
   (enter (make-instance 'trial:2d-camera) scene)
   (enter (make-instance 'trial:render-pass) scene)
-  ;; the world + a few demo morphs
+  ;; the river background — entered first so it draws before morphs and
+  ;; they composite over it via alpha.
+  (enter (make-instance 'river) scene)
+  ;; the world (an empty shell for cut-2) + a couple of glass placeholder
+  ;; panels so it reads as a shell, not a blank.
   (let* ((world (make-instance 'world-morph :bounds (make-rect 0 0 960 600)))
-         (r1 (make-instance 'rectangle-morph
-                            :bounds (make-rect 120 120 160 120)
-                            :fill (vec 0.85 0.35 0.35 1.0)
-                            :corner-radius 0.18))
-         (r2 (make-instance 'rectangle-morph
-                            :bounds (make-rect 360 180 140 140)
-                            :fill (vec 0.35 0.7 0.45 1.0)
-                            :corner-radius 0.5))
-         (e1 (make-instance 'ellipse-morph
-                            :bounds (make-rect 620 140 180 180)
-                            :fill (vec 0.4 0.5 0.9 1.0)))
+         (panel1 (make-instance 'rectangle-morph
+                                :bounds (make-rect 120 140 260 180)
+                                :fill (vec 0.6 0.8 0.9 0.10)
+                                :corner-radius 0.12))
+         (panel2 (make-instance 'rectangle-morph
+                                :bounds (make-rect 440 200 200 200)
+                                :fill (vec 0.5 0.75 0.85 0.10)
+                                :corner-radius 0.5))
          (label (make-instance 'text-morph
-                               :text "alt-click a shape for its halo"
-                               :bounds (make-rect 60 30 400 24)
-                               :foreground (vec 0.8 0.8 0.85 1.0))))
+                               :text "touchtoy-morphic — cut 2 shell"
+                               :bounds (make-rect 60 30 420 24)
+                               :foreground (vec 0.92 0.96 0.97 1.0))))
     (enter world scene)
-    (add-submorph world r1)
-    (add-submorph world r2)
-    (add-submorph world e1)
+    (add-submorph world panel1)
+    (add-submorph world panel2)
     (add-submorph world label)
     (setf (main-world main) world)
     (setf *world* world)
-    ;; seed the transcript so the user sees how to drive the world.
-    (transcript-add "touchtoy-morphic ready.")
-    (transcript-add "gesture: dot=tap  line=drag  scratch=dismiss-halo  circle=reset")
-    (transcript-add "meta (held finger + tap) opens a halo; inspect handle -> inspector.")
-    (transcript-add "from the REPL: (morph:eval-in-world '(inspect-morph (first (submorphs *world*))))"))
+    (transcript-add "touchtoy-morphic cut-2 shell ready.")
+    (transcript-add "river + glass background. camera/zone/layout in later stages."))
   scene)
 
 (defun launch (&rest args)
