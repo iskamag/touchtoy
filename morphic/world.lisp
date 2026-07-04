@@ -30,7 +30,7 @@
 (defun us () (floor (* 1000000 (/ (get-internal-real-time)
                                   internal-time-units-per-second))))
 
-(define-shader-entity world-morph (gl-background-morph)
+(define-shader-entity world-morph (gl-background-morph trial:listener)
   ((session :accessor world-session :initform nil)
    (touchpad :accessor world-touchpad :initform nil)
    (last-pointer :accessor world-last-pointer :initform (vec 0 0))
@@ -41,7 +41,9 @@
                      :fill (vec 0.12 0.12 0.16 1.0))
   (:documentation "The root morph of a morphic world. Hosts user morphs and
   bridges the touchtoy gesture capture engine into morphic pointer events.
-  Purely gesture-based: the touchpad is primary, mouse is the fallback."))
+  Purely gesture-based: the touchpad is primary, mouse is the fallback.
+  A LISTENER so it receives Trial tick/mouse events directly (the event-
+  pool class-redefinition issue is handled by REPAIR-EVENT-POOLS)."))
 
 (defmethod initialize-instance :after ((w world-morph) &key
                                        (try-touchpad t) (touchpad-grab t))
@@ -107,60 +109,39 @@
   (warm-event-pool 'trial:key-release '(:key nil :modifiers nil :repeat nil))
   (warm-event-pool 'trial:text-entered '(:text "" :replace nil)))
 
-;;; --- Trial event handlers ----------------------------------
+;;; --- Trial event handlers (world-morph is a LISTENER) -------
 ;;;
-;;; Instead of using define-handler (which requires the LISTENER mixin and
-;;; enters the world into Trial's event dispatch chain — causing class
-;;; redefinition / event-pool issues), we register a single dispatch
-;;; function with the scene controller. The controller's event :after
-;;; handler calls (handle event FUN) for every registered function;
-;;; Trial's handle method for functions does (funcall FUN event).
-;;;
-;;; The dispatch function checks event type and routes to the world.
-;;; Registered via WORLD-EVENT-HANDLER-FOR / INSTALL-WORLD-HANDLER.
+;;; Because WORLD-MORPH is a LISTENER, Trial dispatches events to it
+;;; directly via DEFINE-HANDLER — no controller-slot poking (the earlier
+;;; approach pushed onto the controller's HANDLERS list during our
+;;; setup-scene :after, which runs BEFORE Trial's :after adds the
+;;; controller, so the push silently no-op'd and NO input ever reached
+;;; the world). The event-pool class-redefinition issue is patched by
+;;; REPAIR-EVENT-POOLS in setup-scene.
 
-(defun make-world-event-handler (world)
-  "Return a function that handles Trial events on behalf of WORLD.
-  Tested for: tick (pump touchpad), mouse-press/move/release (feed session).
-  Key events are deliberately ignored — we use gesture input only."
-  (lambda (event)
-    (typecase event
-      (tick
-       (let ((dt (slot-value event 'trial::dt)))
-         (declare (ignore dt))
-         ;; Pump the touchpad each frame
-         (when (world-touchpad world)
-           (ignore-errors (tt:pump-touchpad (world-touchpad world))))
-         ;; Resolve any grace-timed group even without new events:
-         (tt:maybe-emit (world-session world) (us))))
-      (mouse-press
-       (let* ((pos (slot-value event 'trial::pos))
-              (x (df (vx pos)))
-              (y (df (- (rect-h (bounds world)) (vy pos)))))
-         (setf (world-last-pointer world) (vec x y))
-         (tt:handle-down (world-session world) :mouse x y (us))))
-      (mouse-move
-       (let* ((pos (slot-value event 'trial::pos))
-              (x (df (vx pos)))
-              (y (df (- (rect-h (bounds world)) (vy pos)))))
-         (setf (world-last-pointer world) (vec x y))
-         (tt:handle-move (world-session world) :mouse x y (us))))
-      (mouse-release
-       (let* ((pos (slot-value event 'trial::pos))
-              (x (df (vx pos)))
-              (y (df (- (rect-h (bounds world)) (vy pos)))))
-         (setf (world-last-pointer world) (vec x y))
-         (tt:handle-up (world-session world) :mouse x y (us)))))))
+(define-handler (world-morph tick) (dt)
+  ;; Pump the touchpad each frame (touchpad primary); resolve any
+  ;; grace-timed group even without new events.
+  (when (world-touchpad world-morph)
+    (ignore-errors (tt:pump-touchpad (world-touchpad world-morph))))
+  (tt:maybe-emit (world-session world-morph) (us)))
 
-(defun install-world-handler (world scene)
-  "Register WORLD's event-dispatch function with the scene controller.
-  The controller is entered into the scene by Trial's setup-scene :after
-  for main, which runs AFTER our setup-scene.  So we also hook into
-  setup-scene :after for our main class to install the handler."
-  (let ((controller (trial:node :controller scene)))
-    (when controller
-      (push (make-world-event-handler world)
-            (slot-value controller 'trial::handlers)))))
+(define-handler (world-morph mouse-press) (pos)
+  (mouse->session world-morph pos #'tt:handle-down))
+
+(define-handler (world-morph mouse-move) (pos)
+  (mouse->session world-morph pos #'tt:handle-move))
+
+(define-handler (world-morph mouse-release) (pos)
+  (mouse->session world-morph pos #'tt:handle-up))
+
+(defun mouse->session (world pos session-fn)
+  "Feed a Trial mouse position (y-up) into the capture session as the
+  :MOUSE fallback finger (y-down, matching morph bounds)."
+  (let ((x (df (vx pos)))
+        (y (df (- (rect-h (bounds world)) (vy pos)))))
+    (setf (world-last-pointer world) (vec x y))
+    (funcall session-fn (world-session world) :mouse x y (us))))
 
 
 

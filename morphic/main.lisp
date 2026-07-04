@@ -54,12 +54,6 @@
   "Launch the morphic world window (mouse-fallback). Apply ARGS to TRIAL:LAUNCH."
   (apply #'trial:launch 'morphic-main args))
 
-(defmethod trial:setup-scene :after ((main morphic-main) (scene trial:scene))
-  "Install the world event handler AFTER the controller has been added
-  (Trial's setup-scene :after for main adds the controller)."
-  (when (main-world main)
-    (install-world-handler (main-world main) scene)))
-
 (defun launch-mouse (&rest args)
   "Alias for LAUNCH (mouse fallback). Touchpad support is cut 2."
   (apply #'launch args))
