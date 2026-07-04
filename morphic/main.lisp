@@ -39,15 +39,28 @@
          (label (make-instance 'text-morph
                                :text "touchtoy-morphic — cut 2 shell"
                                :bounds (make-rect 60 30 420 24)
-                               :foreground (vec 0.92 0.96 0.97 1.0))))
+                               :foreground (vec 0.92 0.96 0.97 1.0)))
+         ;; code-morphs: dot one to evaluate its form against the live world.
+         (code1 (make-instance 'code-morph
+                               :text "(setf (trial:color (first (submorphs *world*))) (vec 0.9 0.4 0.4 0.3))"
+                               :bounds (make-rect 60 420 560 22)))
+         (code2 (make-instance 'code-morph
+                               :text "(length (submorphs *world*))"
+                               :bounds (make-rect 60 450 560 22)))
+         (code3 (make-instance 'code-morph
+                               :text "(list :modulator *modulator*)"
+                               :bounds (make-rect 60 480 560 22))))
     (enter world scene)
     (add-submorph world panel1)
     (add-submorph world panel2)
     (add-submorph world label)
+    (add-submorph world code1)
+    (add-submorph world code2)
+    (add-submorph world code3)
     (setf (main-world main) world)
     (setf *world* world)
     (transcript-add "touchtoy-morphic cut-2 shell ready.")
-    (transcript-add "river + glass background. camera/zone/layout in later stages."))
+    (transcript-add "dot a green code-morph (bottom) to eval it; line-drag to move; held-finger + dot for a halo."))
   scene)
 
 (defun launch (&rest args)

@@ -66,6 +66,7 @@
   ;; --- host ---
   (:export #:launch #:launch-mouse)
   ;; --- listener / workspace ---
-  (:export #:eval-in-world #:transcript-add #:*transcript*)
+  (:export #:eval-in-world #:transcript-add #:*transcript*
+           #:code-morph #:eval-code-morph #:*modulator*)
   ;; --- runtime globals for the listener/REPL ---
   (:export #:*world* #:*selected*))

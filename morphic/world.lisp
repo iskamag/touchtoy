@@ -36,7 +36,11 @@
    (last-pointer :accessor world-last-pointer :initform (vec 0 0))
    ;; gesture->pointer state
    (pointer-down-p :accessor world-pointer-down-p :initform nil)
-   (drag-target :accessor world-drag-target :initform nil))
+   (drag-target :accessor world-drag-target :initform nil)
+   ;; chord-silence timeout (jester2 witch pattern): a partial gesture
+   ;; sequence flushes after this many seconds quiet.
+   (chord-silence :accessor world-chord-silence :initform 0.0)
+   (chord-timeout :accessor world-chord-timeout :initform 0.5))
   (:default-initargs :bounds (make-rect 0 0 960 600)
                      :fill (vec 0.12 0.12 0.16 1.0))
   (:documentation "The root morph of a morphic world. Hosts user morphs and
@@ -110,29 +114,31 @@
   (warm-event-pool 'trial:text-entered '(:text "" :replace nil)))
 
 ;;; --- Trial event handlers (world-morph is a LISTENER) -------
-;;;
-;;; Because WORLD-MORPH is a LISTENER, Trial dispatches events to it
-;;; directly via DEFINE-HANDLER — no controller-slot poking (the earlier
-;;; approach pushed onto the controller's HANDLERS list during our
-;;; setup-scene :after, which runs BEFORE Trial's :after adds the
-;;; controller, so the push silently no-op'd and NO input ever reached
-;;; the world). The event-pool class-redefinition issue is patched by
-;;; REPAIR-EVENT-POOLS in setup-scene.
 
 (define-handler (world-morph tick) (dt)
-  ;; Pump the touchpad each frame (touchpad primary); resolve any
-  ;; grace-timed group even without new events.
+  ;; Pump the touchpad each frame (touchpad primary).
   (when (world-touchpad world-morph)
     (ignore-errors (tt:pump-touchpad (world-touchpad world-morph))))
-  (tt:maybe-emit (world-session world-morph) (us)))
+  ;; Resolve any grace-timed group even without new events.
+  (tt:maybe-emit (world-session world-morph) (us))
+  ;; Chord-silence timeout: if the gesture buffer has gone quiet, flush a
+  ;; partial sequence so a complete-but-extendable sigil fires instead of
+  ;; waiting forever. (jester2 witch.lisp pattern.)
+  (incf (world-chord-silence world-morph) dt)
+  (when (and tt:*buffer* (> (world-chord-silence world-morph)
+                            (world-chord-timeout world-morph)))
+    (flush-dispatch world-morph)
+    (setf (world-chord-silence world-morph) 0.0)))
 
 (define-handler (world-morph mouse-press) (pos)
+  (setf (world-chord-silence world-morph) 0.0)
   (mouse->session world-morph pos #'tt:handle-down))
 
 (define-handler (world-morph mouse-move) (pos)
   (mouse->session world-morph pos #'tt:handle-move))
 
 (define-handler (world-morph mouse-release) (pos)
+  (setf (world-chord-silence world-morph) 0.0)
   (mouse->session world-morph pos #'tt:handle-up))
 
 (defun mouse->session (world pos session-fn)
@@ -143,89 +149,95 @@
     (setf (world-last-pointer world) (vec x y))
     (funcall session-fn (world-session world) :mouse x y (us))))
 
-
-
-;;; --- gesture -> morphic pointer / semantic events ----------
+;;; --- gesture -> rule engine (the jester2 cast/flush-cast model) -----
 ;;;
-;;; A purely gesture-based mapping. The classic direct-manipulation
-;;; primitives:
-;;;   :dot      a tap (down + up at one point) -> selects / activates
-;;;   :line     a drag (down at from, move to to) -> moves the target
-;;;   :scratch  dismiss the current halo / cancel
-;;;   :circle   reset / "home" gesture
-;;; A meta tap (alt held on mouse, or a :modifier in the modulator state)
-;;; opens a halo on the morph under the pointer instead of activating it.
+;;; On resolve we FEED the touchtoy rule engine (tt:feed-gesture), binding
+;;; *MODULATOR* to the concurrent left-hand state — exactly as jester2's
+;;; witch did. Non-modifier tokens become sigils in the :morphic context;
+;;; defrule productions (below) do the real routing. A chord-silence
+;;; timeout (in the tick handler) calls FLUSH-DISPATCH to resolve partial
+;;; sequences that have gone quiet.
+;;;
+;;; "Concurrency" here = the modulator (a held left-hand finger) captured
+;;; WHILE the right hand drew — that's the live, concurrent context the
+;;; capture engine already resolves and hands us in MOD-STATE. No threads.
 
-(defun meta-p (mod-state)
-  "Is this a meta (halo-invoking) gesture? Cut 1: any held modulator finger."
-  (and mod-state (plusp (getf mod-state :finger-count 0))))
+(defvar *modulator* nil
+  "The concurrent left-hand modulator state from the last resolve: a plist
+  (:finger-count N :modifiers ...). Bound dynamically around dispatch so
+  productions/gesture handlers can read it. (Mirrors jester2 *modulator*.)")
+(defvar *pending-modulator* nil "Mod-state from the last resolve; used at flush.")
 
 (defun dispatch-from-gestures (world tokens mod-state)
-  "Turn a resolved gesture group into morphic events. Position-bearing
-  tokens carry world coords (y-down, matching morph bounds)."
-  (let ((meta (meta-p mod-state))
-        (lp (world-last-pointer world)))
-    (dolist (tok tokens)
-      (let ((kind (gesture-kind tok)))
-        (cond
-          ;; a tap: down then up at the token's point
-          ((eq kind :dot)
-           (let* ((p (first (gesture-points tok)))
-                  (x (if p (point-x p) (vx lp)))
-                  (y (if p (point-y p) (vy lp))))
-             (dispatch-tap world x y meta)))
-          ;; a line: a drag from -> to (move/resize via halo if active)
-          ((eq kind :line)
-           (let ((x0 (point-x (gesture-from tok))) (y0 (point-y (gesture-from tok)))
-                 (x1 (point-x (gesture-to tok)))   (y1 (point-y (gesture-to tok))))
-             (dispatch-drag world x0 y0 x1 y1)))
-          ;; a scratch: cancel/dismiss
-          ((eq kind :scratch)
-           (dismiss-halo))
-          ((eq kind :circle)
-           (on-circle-gesture world))
-          ((eq kind :modifier) nil))))))
+  "Feed non-modifier tokens into the rule engine under :morphic, binding
+  the concurrent modulator. The buffer persists across resolves so
+  cross-stroke compounds (e.g. dot-then-scratch) hold until the chord
+  timeout. Position-bearing tokens also drive immediate direct
+  manipulation (a dot selects/activates the morph under it)."
+  (setf *pending-modulator* mod-state)
+  (setf (world-chord-silence world) 0.0)
+  (let* ((*modulator* mod-state)
+         (sigils (remove-if (lambda (tok) (eq (gesture-kind tok) :modifier))
+                            tokens)))
+    ;; immediate direct manipulation for the cut-1 primitives (these will
+    ;; migrate into defrule productions as the shell firms up)
+    (dolist (tok sigils)
+      (case (gesture-kind tok)
+        (:dot    (on-dot world tok))
+        (:line   (on-line world tok))
+        (:scratch (dismiss-halo))
+        (:circle (progn (dismiss-halo) (setf *selected* nil)))))
+    ;; also feed the rule engine for sequenced productions
+    (tt:set-context :morphic)
+    (dolist (tok sigils) (tt:feed-gesture tok :morphic))))
 
-(defun dispatch-tap (world x y meta)
-  "A tap at (X,Y): with META, open a halo on the morph there; otherwise
-  send a pointer event to the frontmost morph."
-  (let ((target (frontmost-at world x y)))
+(defun flush-dispatch (world)
+  "Resolve any pending gesture buffer on the chord timeout."
+  (let ((*modulator* *pending-modulator*))
+    (tt:set-context :morphic)
+    (tt:flush-buffer :morphic)))
+
+;;; --- cut-1 direct-manipulation primitives (immediate, on-resolve) ---
+
+(defun on-dot (world tok)
+  "A dot activates the morph under it. A code-morph evaluates its form;
+  a meta dot (modulator held) opens a halo instead."
+  (let* ((p (first (gesture-points tok)))
+         (lp (world-last-pointer world))
+         (x (if p (point-x p) (vx lp)))
+         (y (if p (point-y p) (vy lp)))
+         (target (frontmost-at world x y))
+         (meta (and *modulator* (plusp (getf *modulator* :finger-count 0)))))
+    (when target
+      (cond
+        (meta
+         (setf *selected* target)
+         (show-halo-for target))
+        ((typep target 'code-morph)
+         (eval-code-morph target))
+        (t
+         (setf *selected* target)
+         (v:info :morphic "selected ~a" target))))))
+
+(defun on-line (world tok)
+  "A line is a drag: move the frontmost morph under the line's start by the
+  line's delta. If a halo is active, the halo's target moves instead."
+  (let* ((x0 (point-x (gesture-from tok))) (y0 (point-y (gesture-from tok)))
+         (x1 (point-x (gesture-to tok)))   (y1 (point-y (gesture-to tok))))
     (cond
-      (meta
-       (setf *selected* target)
-       (show-halo-for target))
+      ((halo-active-p)
+       (unless *halo-drag-handle*
+         (setf *halo-drag-handle*
+               (find :move (halo-handles *halo-active*) :key #'handle-role)))
+       (%halo-drag (make-instance 'pointer-event :position (vec x1 y1))))
       (t
-       (let ((event (make-instance 'pointer-event :position (vec x y)
-                                   :button :left :modifiers nil)))
-         (handle target event))))))
-
-(defun dispatch-drag (world x0 y0 x1 y1)
-  "A drag: if a halo is active, move/resize its target (defaulting to a move
-  if no specific handle was grabbed); else drag-move the frontmost morph
-  under (X0,Y0)."
-  (cond
-    ((halo-active-p)
-     ;; gesture path: if no handle was grabbed (mouse path sets the handle),
-     ;; treat the drag as a move of the halo's target.
-     (unless *halo-drag-handle*
-       (setf *halo-drag-handle*
-             (find :move (halo-handles *halo-active*) :key #'handle-role)))
-     (%halo-drag (make-instance 'pointer-event :position (vec x1 y1))))
-    (t
-     (let ((target (frontmost-at world x0 y0)))
-       (when target
-         (let ((dx (- x1 x0)) (dy (- y1 y0)))
-           (incf (rect-x (bounds target)) dx)
-           (incf (rect-y (bounds target)) dy)
-           (mark-dirty target))
-         (setf (world-drag-target world) target))))))
-
-(defun on-circle-gesture (world)
-  "Circle = home/reset: clear the halo + selection."
-  (dismiss-halo)
-  (setf *selected* nil))
+       (let ((target (frontmost-at world x0 y0)))
+         (when target
+           (incf (rect-x (bounds target)) (- x1 x0))
+           (incf (rect-y (bounds target)) (- y1 y0))
+           (mark-dirty target)
+           (setf (world-drag-target world) target)))))))
 
 (defun halo-active-p ()
-  "Is a halo currently shown? (halo.lisp stores the active halo in
-  *HALO-ACTIVE*; it may be a halo-morph or, during a drag, a hash table.)"
+  "Is a halo currently shown?"
   (and (boundp '*halo-active*) *halo-active*))

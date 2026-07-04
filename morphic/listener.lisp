@@ -105,3 +105,44 @@
         (transcript-add (format nil "  !! ~a" c)
                         :fill (vec 0.95 0.4 0.4 1.0))))
     (setf (listener-input listener) "")))
+
+;;; --- code-morph: gesture-driven live eval -------------------
+;;;
+;;; A CODE-MORPH is a text-morph whose string is a Lisp form. DOTting it
+;;; (the gesture-driven eval path chosen in design review) evaluates the
+;;; form in the morphic package with *WORLD*/*SELECTED*/*MODULATOR* bound,
+;;; printing the result to the transcript. This is the in-app live-eval
+;;; loop — no external REPL, no listener text-box: you gesture at code to
+;;; run it.
+
+(define-shader-entity code-morph (text-morph)
+  ()
+  (:default-initargs :foreground (vec 0.75 0.95 0.8 1.0))
+  (:documentation "A text-morph whose TEXT is a Lisp form. Dotting it
+  (on-dot in world.lisp) evaluates the form in the morphic package with
+  *WORLD*/*SELECTED*/*MODULATOR* bound; the result goes to the transcript.
+  This is the gesture-driven live-eval primitive."))
+
+(defun eval-code-morph (code)
+  "Evaluate CODE-MORPH's text in the morphic package, result -> transcript."
+  (let ((form-string (trial:text code))
+        (pkg (find-package :touchtoy-morphic)))
+    (transcript-add (format nil "eval> ~a" form-string)
+                    :fill (vec 0.6 0.85 0.7 1.0))
+    (handler-case
+        (let* ((*package* pkg)
+               (*world* (when (boundp '*world*) *world*))
+               (*selected* (when (boundp '*selected*) *selected*))
+               (*modulator* (when (boundp '*modulator*) *modulator*))
+               (form (read-from-string form-string)))
+          (multiple-value-bind (vals err)
+              (ignore-errors (multiple-value-list (eval form)))
+            (cond
+              (err (transcript-add (format nil "  !! ~a" err)
+                                   :fill (vec 0.95 0.4 0.4 1.0)))
+              (vals (transcript-add (format nil "  => ~{~a~^, ~}" vals)
+                                    :fill (vec 0.75 0.8 0.95 1.0)))
+              (t (transcript-add "  => (no values)")))))
+      (error (c)
+        (transcript-add (format nil "  !! ~a" c)
+                        :fill (vec 0.95 0.4 0.4 1.0))))))
