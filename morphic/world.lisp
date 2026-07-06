@@ -78,8 +78,7 @@
    (camera-zoom       :initform 1.0d0 :accessor camera-zoom)
    ;; live pinch/move tracking
    (pinch-last-dist   :accessor world-pinch-last-dist :initform nil)
-   (move-centroid     :accessor world-move-centroid :initform nil)
-   (zoom-center-uv    :accessor world-zoom-center-uv :initform nil))
+   (move-centroid     :accessor world-move-centroid :initform nil))
   (:default-initargs :bounds (make-rect 0 0 960 600)
                      :fill (vec 0.0 0.0 0.0 0.0))
   (:documentation "Root morph of a morphic world. Hosts the gesture FSM,
@@ -207,8 +206,7 @@
   (setf (world-gesture-mode world) new-state)
   ;; Tracking variables from the old state are invalidated.
   (setf (world-move-centroid world) nil
-        (world-pinch-last-dist world) nil
-        (world-zoom-center-uv world) nil)
+        (world-pinch-last-dist world) nil)
   (v:info :morphic "FSM: ~a → ~a" old-state new-state)
   (case new-state
     (:normal
@@ -296,8 +294,7 @@
         (:normal
          ;; Reset pinch/move tracking when leaving canvas-derived mode
          (setf (world-pinch-last-dist world-morph) nil
-               (world-move-centroid world-morph) nil
-               (world-zoom-center-uv world-morph) nil))
+               (world-move-centroid world-morph) nil))
 
         (:focus
          (when (= n-canvas 1)
@@ -347,13 +344,8 @@
                           (> (world-pinch-last-dist world-morph) 0) (> d 0))
                  (let ((ratio (/ d (world-pinch-last-dist world-morph))))
                    (camera-zoom-to world-morph ratio cx cy)))
-               (setf (world-pinch-last-dist world-morph) d)
-               ;; store zoom center for the river shader
-               (let ((w (rect-w (bounds world-morph)))
-                     (h (rect-h (bounds world-morph))))
-                 (setf (world-zoom-center-uv world-morph)
-                       (list (float (/ cx w) 0f0)
-                             (float (- 1 (/ cy h)) 0f0))))))))
+               (setf (world-pinch-last-dist world-morph) d)))))
+
 
         ;; Canvas mode: reset tracking, no live action
         (:canvas
