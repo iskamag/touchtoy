@@ -355,8 +355,7 @@
         ;; Corner modes: no live canvas action
         (:corner-system :corner-object
          (setf (world-pinch-last-dist world-morph) nil
-               (world-move-centroid world-morph) nil
-                (world-zoom-center-uv world-morph) nil))))))
+                (world-move-centroid world-morph) nil))))))
 
 ;;; --- Mouse fallback handlers ----------------------------------
 ;;; Mouse feeds the capture session as finger :mouse.
@@ -383,8 +382,9 @@
 ;;; --- Keyboard fallback for modifier state ---------------------
 
 (define-handler (world-morph key-press) (key)
-  (when (eql key :alt-left)
-    (setf (world-modifier-held world-morph) t)))
+  (case key
+    (:alt-left (setf (world-modifier-held world-morph) t))
+    (:q (quit *context*))))
 
 (define-handler (world-morph key-release) (key)
   (when (eql key :alt-left)

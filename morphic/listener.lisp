@@ -35,11 +35,11 @@
           ((and *transcript* (trial:container *transcript*))
            (setf (trial:text *transcript*) dump))
           (t
-           (setf *transcript*
-                 (make-instance 'text-morph :text dump
-                                :bounds (make-rect 20 360 560 220)
-                                :foreground (vec 0.85 0.85 0.85 1)))
-           (add-submorph *world* *transcript*)))))
+            (setf *transcript*
+                  (make-instance 'text-morph :text dump
+                                 :bounds (make-rect 500 20 440 120)
+                                 :foreground (vec 0.85 0.85 0.85 1)))
+            (add-submorph *world* *transcript*)))))
 
 (defun eval-in-world (&rest forms)
   "Evaluate FORMS in the morphic package with *WORLD* and *SELECTED* bound,

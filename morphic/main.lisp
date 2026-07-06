@@ -59,8 +59,10 @@
     (add-submorph world code3)
     (setf (main-world main) world)
     (setf *world* world)
-    (transcript-add "touchtoy-morphic cut-2 shell ready.")
-    (transcript-add "dot a green code-morph (bottom) to eval it; line-drag to move; held-finger + dot for a halo."))
+    ;; Don't create the transcript panel at startup — its bounds cover the
+    ;; code-morphs and intercept all clicks on them.  Print to REPL only.
+    (format t "~&touchtoy-morphic cut-2 shell ready.~%")
+    (format t "~&dot a green code-morph (bottom) to eval it; line-drag to move; held-finger + dot for a halo.~%"))
   scene)
 
 (defun launch (&rest args)

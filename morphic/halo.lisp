@@ -24,6 +24,10 @@
   (:documentation "A Squeak-style halo around a target morph. Made of handles
   that are themselves morphs. Invoke via SHOW-HALO-FOR; remove via DISMISS-HALO."))
 
+;; The halo background itself is transparent and must not steal clicks;
+;; its handles remain fully hittable.
+(defmethod hittable-p ((h halo-morph)) nil)
+
 (define-shader-entity handle-morph (ellipse-morph)
   ((role :initarg :role :accessor handle-role)
    (halo :initarg :halo :accessor handle-halo))

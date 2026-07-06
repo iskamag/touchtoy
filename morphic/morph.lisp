@@ -109,6 +109,12 @@
 ;;; and the node itself last. The check is in the NODE's local coords
 ;;; for its children: a child's bounds are stored in the node's space.
 
+(defgeneric hittable-p (morph)
+  (:documentation "Does MORPH participate in hit-testing? Defaults to T.
+  Override to NIL for transparent chrome (e.g. halo backgrounds) that
+  should not intercept pointer events.")
+  (:method ((m morph-mixin)) t))
+
 (defun frontmost-at (morph lx ly)
   "Topmost submorph of MORPH (frontmost = last in submorphs) whose LOCAL
   bounds contain local point (LX,LY), after accounting for each child's
@@ -118,7 +124,7 @@
   (loop for child in (reverse (submorphs morph))
         ;; project the local point into the child's coordinate frame
         for (cx cy) = (multiple-value-list (transform-point-into (morph-transform child) lx ly))
-        when (rect-contains-p (bounds child) cx cy)
+        when (and (hittable-p child) (rect-contains-p (bounds child) cx cy))
           do (return (frontmost-at child cx cy))
         finally (return morph)))
 
@@ -221,15 +227,27 @@
   ;; (the documented place for per-entity transforms), so a morph at top-left
   ;; (x,y) with size (w,h) centers at world (x+w/2, H-y-h/2). H is read at
   ;; render time (the context exists); the old slot-sync bug was reading it
-  ;; at MAKE-INSTANCE time. Stage 2's camera will own this flip instead.
+  ;; at MAKE-INSTANCE time.
+  ;;
+  ;; Stage 2 camera: we also apply the world's pan + zoom so the plane is
+  ;; navigable.  World-space (WX,WY) -> screen:
+  ;;   sx = (wx - cam-x) * zoom
+  ;;   sy = (wy - cam-y) * zoom
+  ;; Then the usual y-flip to Trial space:  cy = H - sy - h/2.
   (let* ((b (bounds m))
          (af (morph-transform m))
          (H  (let ((ctx (ignore-errors (trial:context trial:+main+))))
                (if ctx (trial:height ctx) 0.0)))
-         (cx (+ (rect-x b) (* 0.5 (rect-w b))))
-         (cy (- H (rect-y b) (* 0.5 (rect-h b))))
-         (sx (* (rect-w b) (transform-sx af)))
-         (sy (* (rect-h b) (transform-sy af))))
+         (world (find-world m))
+         (zoom (if world (camera-zoom world) 1.0d0))
+         (cam-x (if world (camera-x world) 0.0d0))
+         (cam-y (if world (camera-y world) 0.0d0))
+         (wx (- (rect-x b) cam-x))
+         (wy (- (rect-y b) cam-y))
+         (cx (* (+ wx (* 0.5 (rect-w b))) zoom))
+         (cy (- H (* (+ wy (* 0.5 (rect-h b))) zoom)))
+         (sx (* (rect-w b) (transform-sx af) zoom))
+         (sy (* (rect-h b) (transform-sy af) zoom)))
     (trial:translate-by cx cy 0.0 (model-matrix))
     (unless (zerop (transform-rotate af))
       ;; negate: the y-flip inverts chirality, so a +theta morph-rotate
@@ -254,6 +272,12 @@
         when (null m) return nil
         when (and (typep m 'trial:entity) (trial:container m))
           return (trial:scene m)))
+
+(defun find-world (morph)
+  "Walk owners to find the nearest WORLD-MORPH ancestor (or NIL)."
+  (loop for m = morph then (owner m)
+        when (null m) return nil
+        when (typep m 'world-morph) return m))
 
 (defmethod add-submorph :after (parent (child gl-morph) &key &allow-other-keys)
   (let ((scene (%scene-of child)))
