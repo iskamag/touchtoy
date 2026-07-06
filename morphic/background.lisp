@@ -37,6 +37,8 @@
 (define-class-shader (river :fragment-shader)
   "
    uniform float tt = 0.0;
+   uniform vec2  cam = vec2(0.0, 0.0);
+   uniform float zm = 1.0;
    out vec4 color;
 
    // --- hash / value noise (cheap, no deps) ---
@@ -73,16 +75,16 @@
      vec2 res = vec2(960.0, 600.0); // updated per-frame ideally; cut-2 fixed
      vec2 uv  = gl_FragCoord.xy / res;
 
-     // vertical gradient: deep water -> stream bed
+     // vertical gradient: deep water -> stream bed (screen-fixed)
      vec3 top    = vec3(0.031, 0.067, 0.110); // #08111c
      vec3 mid    = vec3(0.059, 0.125, 0.188); // #0f2030
      vec3 bottom = vec3(0.102, 0.184, 0.267); // #1a2f44
      vec3 grad = mix(top, mid, smoothstep(0.0, 0.5, uv.y));
      grad = mix(grad, bottom, smoothstep(0.5, 1.0, uv.y));
 
-     // curl-noise advection: sample a brightness field downstream.
-     // scale chosen so eddies are a few hundred px; drift slow/ambient.
-     vec2 p = uv * 3.0;
+     // water texture scrolls with camera, scales with zoom
+     vec2 world_uv = uv / zm + vec2(cam.x, -cam.y) / res;
+     vec2 p = world_uv * 3.0;
      vec2 vel = curl(p) * 1.5;
      // advect a few steps to streak the field
      float field = fbm(p + vel * (tt * 0.08));
@@ -113,4 +115,11 @@
    }")
 
 (defmethod update-uniforms :after ((r river) program)
-  (setf (uniform program "tt") (river-time r)))
+  (setf (uniform program "tt") (river-time r))
+  (when (and (boundp '*world*) (symbol-value '*world*))
+    (let ((w (symbol-value '*world*)))
+      (setf (uniform program "cam")
+            (vec (float (camera-x w) 0f0)
+                 (float (camera-y w) 0f0))
+            (uniform program "zm")
+            (float (camera-zoom w) 0f0)))))
