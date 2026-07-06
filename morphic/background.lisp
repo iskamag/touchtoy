@@ -39,6 +39,7 @@
    uniform float tt = 0.0;
    uniform vec2  cam = vec2(0.0, 0.0);
    uniform float zm = 1.0;
+   uniform vec2  zoom_center = vec2(0.5, 0.5);
    out vec4 color;
 
    // --- hash / value noise (cheap, no deps) ---
@@ -83,7 +84,8 @@
      grad = mix(grad, bottom, smoothstep(0.5, 1.0, uv.y));
 
      // water texture scrolls with camera, scales with zoom
-     vec2 world_uv = uv / zm + vec2(cam.x, -cam.y) / res;
+     vec2 world_uv = (uv - zoom_center) / zm + zoom_center
+                     + vec2(cam.x, -cam.y) / res;
      vec2 p = world_uv * 3.0;
      vec2 vel = curl(p) * 1.5;
      // advect a few steps to streak the field
@@ -118,8 +120,12 @@
   (setf (uniform program "tt") (river-time r))
   (when (and (boundp '*world*) (symbol-value '*world*))
     (let ((w (symbol-value '*world*)))
-      (setf (uniform program "cam")
-            (vec (float (camera-x w) 0f0)
-                 (float (camera-y w) 0f0))
-            (uniform program "zm")
-            (float (camera-zoom w) 0f0)))))
+      (let ((zc (world-zoom-center-uv w)))
+        (setf (uniform program "cam")
+              (vec (float (camera-x w) 0f0)
+                   (float (camera-y w) 0f0))
+              (uniform program "zm")
+              (float (camera-zoom w) 0f0)
+              (uniform program "zoom_center")
+              (vec (if zc (first zc) 0.5)
+                   (if zc (second zc) 0.5)))))))
