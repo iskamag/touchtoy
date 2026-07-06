@@ -205,14 +205,16 @@
   "Execute entry/exit actions for state transitions."
   (setf (world-prev-gesture-mode world) old-state)
   (setf (world-gesture-mode world) new-state)
+  ;; Tracking variables from the old state are invalidated.
+  (setf (world-move-centroid world) nil
+        (world-pinch-last-dist world) nil
+        (world-zoom-center-uv world) nil)
   (v:info :morphic "FSM: ~a → ~a" old-state new-state)
   (case new-state
     (:normal
-     ;; clear focus cursor and hover
      (setf (world-hovered-morph world) nil
            (world-focus-cursor-x world) 0.0d0
            (world-focus-cursor-y world) 0.0d0)
-     ;; show/hide cursor indicator based on state
      (update-cursor world))))
 
 (defun update-cursor (world)
@@ -351,7 +353,7 @@
                      (h (rect-h (bounds world-morph))))
                  (setf (world-zoom-center-uv world-morph)
                        (list (float (/ cx w) 0f0)
-                             (float (/ cy h) 0f0)))))))))
+                             (float (- 1 (/ cy h)) 0f0))))))))
 
         ;; Canvas mode: reset tracking, no live action
         (:canvas
@@ -362,7 +364,7 @@
         (:corner-system :corner-object
          (setf (world-pinch-last-dist world-morph) nil
                (world-move-centroid world-morph) nil
-                (world-zoom-center-uv world-morph) nil)))))
+                (world-zoom-center-uv world-morph) nil))))))
 
 ;;; --- Mouse fallback handlers ----------------------------------
 ;;; Mouse feeds the capture session as finger :mouse.
@@ -439,6 +441,11 @@
 (defvar *pending-modulator* nil)
 
 (defun dispatch-from-gestures (world tokens mod-state)
+  "Called on gesture resolution (last finger lifts).  The FSM tick
+   handler already handles per-frame state transitions and lift
+   detection (focus selection).  This function only routes resolved
+   sigils into the rule engine in modes where the app owns them.
+   State transitions happen in the tick handler, not here."
   (setf *pending-modulator* mod-state)
   (setf (world-chord-silence world) 0.0)
   (let* ((*modulator* mod-state)
@@ -446,45 +453,15 @@
          (non-mods (remove-if (lambda (tok) (eq (gesture-kind tok) :modifier))
                               tokens)))
     (case mode
-      (:normal
-       ;; App's vocabulary: feed rule engine, no shell interception.
+      ;; App modes: feed sigils to rule engine.
+      ((:normal :corner-system :corner-object)
        (feed-sigils world non-mods))
-
-      (:corner-system
-       ;; Shell world commands: feed rule engine with zone context.
-       ;; Productions match on zone + gesture kind.
-       (feed-sigils world non-mods))
-
-      (:corner-object
-       ;; Shell object commands: feed rule engine.
-       (feed-sigils world non-mods))
-
-      (:focus
-       ;; The canvas finger lifted → release-aim selection.
-       (handle-focus-selection world non-mods)
-       ;; Transition to :canvas (edge fingers may still be held).
-       (setf (world-gesture-mode world) :canvas)
-       ;; Do NOT feed these sigils to the rule engine — they were
-       ;; shell aiming gestures, not app sigils.
-       (setf (world-move-centroid world) nil))
-
-      (:movement
-       ;; Canvas finger(s) lifted while in movement mode.
-       ;; The live tracking already handled camera control.
-       ;; Transition to :canvas.
-       (setf (world-gesture-mode world) :canvas)
-       (setf (world-move-centroid world) nil
-             (world-pinch-last-dist world) nil))
-
-      (:macro
-       (setf (world-gesture-mode world) :canvas)
-       (setf (world-move-centroid world) nil
-             (world-pinch-last-dist world) nil))
-
-      (:canvas
-       ;; Edge fingers lifted, no canvas fingers active.
-       ;; Transition to :normal handled by next tick.
-       ))))
+      ;; Shell modes: sigils are consumed by the shell (live camera
+      ;; control in movement/macro, release-aim in focus).  The lift
+      ;; detection in the tick handler handles focus selection.
+      ;; State transitions are recomputed from active-captures.
+      ((:focus :movement :macro :canvas)
+       (values)))))
 
 (defun feed-sigils (world sigils)
   "Feed resolved gesture sigils into the rule engine under :morphic."
