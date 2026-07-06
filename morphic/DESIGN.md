@@ -56,24 +56,58 @@ So the morphic side shouldn't dispatch one-gesture-at-a-time. It
 should **feed the rule engine** and let productions bind multiple
 gestures + targets.
 
-## 3. Corners, zones, and focus  [decided]
+## 3. Corners, zones, and the gesture FSM  [decided]
 
-Fixed, handedness-aware, **not** modifier-position:
+Fixed, handedness-aware zones determined by finger placement on the
+physical touchpad edge/corner.  The system is a **finite state machine**
+driven by finger count + zone, evaluated every tick from live captures
+(`active-captures`, the liveness channel).
 
-- **System corner = bottom-left.** Global commands: open/focus the
-  listener, dismiss, reset. Addresses the world, never a morph.
-- **Object/inspect corner = top-left.** Per-object commands scoped to
-  the *focused* morph: inspect, edit style, etc.
-- **Switch gesture = two fingers on the left edge.** Cycles focus.
-  Mirrored to the **right edge for lefties.**
-- **Canvas = everywhere else.** Fully the *application's* (see §4).
+### Zone layout (screen-proportional, mirrored for lefties)
 
-**Focus = release-aim.** The primary hand aims at an object and
-*releases* to focus it. The second finger of the primary hand can
-select an object to move around, so move doesn't conflict with the
-aim-and-release gesture. At most one morph is focused at a time; the
-focused morph gets the halo and is the target of object-corner
-commands.
+- **Left edge** (narrow band, ~12 % of width from the left): modifier
+  entry zone.  Mirrored to right edge for lefties.
+- **System corner = bottom-left** (SW zone, within the left-edge band):
+  world-level commands.
+- **Object corner = top-left** (NW zone, within the left-edge band):
+  commands on the *focused* morph.
+- **Canvas = everywhere else** — fully the application's (see §4).
+
+### State table
+
+| State | Edge F | Canvas F | Behaviour |
+|-------|--------|----------|-----------|
+| **Normal** | 0 | 1 | Sigils → rule engine (`:morphic` context). No shell interception. |
+| **Normal** | 0 | 2+ | Classify via multi-finger classifier (expand/shrink/nil) → rule engine. No built-in shell behaviour. |
+| **Corner-system** | 1 at SW | 0 | Commands scoped to the world. 1F `circle half-scratch` = listener/dismiss. |
+| **Corner-object** | 1 at NW | 0 | Commands scoped to the focused morph. 1F `circle half-scratch` = inspect. |
+| **Canvas** | 2 on left edge | 0 | Mode entry. No canvas action; awaiting primary hand. |
+| **Focus** | 2 on left edge | +1 | Aim with canvas finger; **release** selects the morph under it → back to Normal with focus. |
+| **Movement** | 2 on left edge | +2 | Fine camera pan + zoom from centroid delta. Live per-frame. |
+| **Macro** | 2 on left edge | +3 | Macro camera pan + zoom (larger scale, zoomed out). Live per-frame. |
+
+### Transitions
+
+- **Normal → Canvas:** 2F land on left edge.
+- **Canvas → Focus / Movement / Macro:** add 1 / 2 / 3 canvas fingers.
+- **Canvas → Normal:** lift both edge fingers.
+- Within Canvas, add/lift canvas fingers to swap Focus ↔ Movement ↔
+  Macro.
+- **Cat (stub):** edge fingers lift while canvas finger(s) still held →
+  focus the morph under the canvas hover → transition to Normal.
+- **Corner-system / Corner-object:** 1F in SW or NW zone (checked
+  *before* the edge band — corners are a subset of the left edge).
+- **Keyboard fallback:** holding Alt (or a configurable modifier key)
+  synthesises the 2-edge-finger state, entering Canvas mode, so every
+  mouse/1F gesture is interpreted as if edge modifiers are active.
+
+### Focus model
+
+**Release-aim.** The primary hand aims at an object with 1 canvas
+finger (Focus state); *releasing* selects that object.  At most one
+morph is focused at a time; the focused morph gets the halo and is the
+target of Corner-object commands.  This is the only selection
+mechanism — the old cut-1 mapping of `dot→focus` is withdrawn (see §4).
 
 ## 4. Shell vs. application — the gesture-language boundary  [decided]
 
@@ -94,7 +128,10 @@ the focused app says a `dot` means. The shell's selection/focus
 mechanism is the *release-aim* gesture (§3) and the edge-switch, which
 live outside the canvas-primitive vocabulary. The earlier table that
 mapped `dot→focus`, `line→move`, `scratch→dismiss`, etc. was wrong:
-it hogged the app's primitives on shell housekeeping. **Withdrawn.**
+it hogged the app's primitives on shell housekeeping. **Withdrawn
+and removed.** The `dispatch-from-gestures` handler no longer contains
+inline `case` dispatch on canvas primitives — all canvas gestures
+route to the rule engine under the `:morphic` context.
 
 
 ## 5. Morphs & layout (the visual layer)
@@ -120,9 +157,7 @@ it hogged the app's primitives on shell housekeeping. **Withdrawn.**
 ## 6. Spatial model + multitasking  [decided in direction, details open]
 
 **No workspaces. No desktop metaphor.** Cut-2 assumes a **plane with a
-user-controlled camera** (pan/zoom), designed so "a camera through a
-space" generalizes to **3D** later (where the `sdf.lisp` field becomes
-the renderer, not a stub). The fixed 960×600 frame goes away.
+user-controlled camera** (pan/zoom). The fixed 960×600 frame goes away.
 
 **Multitasking model — open question, two candidates:**
 - **Spatial:** many apps laid out across the plane; navigate between
@@ -133,51 +168,86 @@ the renderer, not a stub). The fixed 960×600 frame goes away.
   you move between horizontally. (User suggestion.)
 
 Both are *spatial* (not desktop-WM) and both need a real camera. Cut-2
-doesn't have to pick the final multitasking model, but the camera +
-plane must be in place so either can be layered on. **[Q-MULTI]**
-remains open; cut-2 builds the plane + camera, defers the
-multitasking policy.
+builds the plane + camera, defers the multitasking policy. **[Q-MULTI]**
+remains open.
 
-**3D forward-compat** is a standing constraint on the abstractions:
-the coordinate/camera/morph model should not bake in 2D-only
-assumptions it'll have to shed. (Doesn't mean build 3D now — means
-don't preclude it.)
+**3D exploration is deferred** (a separate stage, not cut-2). The
+camera model still has Z: zoom is camera height above the plane, so
+location is naturally `(vec3 x y z)`. No quaternion for cut-2. The
+`sdflisp` expression tree is preserved as a stub. **[Q-3D]** tracks
+when 3D exploration begins.
 
 ## 7. Cut-2 scope  [decided]
 
-**Make a cool-looking, empty-but-correct shell.** The user builds the
-demo app on top. Specifically:
+**A correct, cool-looking shell.** The user builds the demo app on top.
+Prioritised by functional impact:
 
-- The plane + a pannable/zoomable camera (replacing the fixed frame).
-- Corner zoning (system bottom-left, object/inspect top-left,
-  edge-switch, mirrored for lefties) — recognized but not yet
-  command-complete.
-- The release-aim focus model + second-finger select-to-move.
-- The shell/app dispatch boundary: canvas gestures route to the
-  focused app/morph, the shell never touches them.
-- A real Squeak `TableLayout`.
-- **Visual quality befitting a PixelSense / coffee-table aesthetic**:
-  a river-like animated background, layered SDF shapes, the modern-CSS
-  *look*. The shell should be striking to look at, not 1995-flat.
-- Inspector / listener / transcript compose via the new layout, opened
-  from the corners.
+### Phase 1 — Gesture FSM + dispatch (core correction)
 
-Not in cut-2: the demo app (user's), the multitasking policy, 3D
-rendering, MSDF text.
+- **Gesture FSM (§3)** implemented in `world.lisp`. Mode slot
+  (`:normal` / `:canvas` / `:focus` / `:movement` / `:macro` /
+  `:corner-system` / `:corner-object`) driven by finger count + zone
+  from `active-captures` every tick.
+- **Live panning** in Movement/Macro modes: centroid delta from active
+  captures drives `camera-x`/`camera-y` per-frame (not resolved
+  gesture).
+- **Edge/corner zone detection** — narrow left edge band (~12 % width),
+  bottom-left and top-left corners, mirrored for lefties.
+- **Release-aim focus model** — 1 canvas finger in Focus mode positions
+  a cursor; release selects.
+- **Dispatch boundary (§4)** enforced — `dispatch-from-gestures` routes
+  canvas sigils to the rule engine only; no inline shell interception.
+  Corner gestures route to shell productions via `defrule`.
+- **Keyboard fallback** — Alt key synthesises the 2-edge-finger state
+  (Canvas mode) for mouse-path development.
+- **Cat transition** — edge fingers lift while canvas still held.
+  Stubbed: transitions to Normal with focus on the hovered morph.
+
+### Phase 2 — River + touch response
+
+- **Ground texture** — `texture.png` as a fullscreen quad behind the
+  curl-noise river. The water composites over a lakebed.
+- **Touch response** — touch positions passed as shader uniforms;
+   ripple rings and contact glow in the fragment shader.
+- **Contact glow** — soft cyan pooling under held fingers (§B).
+
+### Phase 3 — Polish (design cut-2 items, deferred)
+
+- **Squeak `TableLayout`** — full port per Appendix A.
+- **Glass floor** — dual-Kawase blur, Fresnel edge highlight, drop
+  shadow per Appendix B.
+- **Inspector / listener / transcript** wired from corners via the new
+  layout.
+
+### Deferred past cut-2
+
+Demo app (user builds), multitasking policy (Q-MULTI), 3D
+exploration (Q-3D), MSDF text.
 
 ## 8. Open questions
 
+### Decided
+
 - **[Q1] decided:** fixed corners, mirrored for lefties.
-- **[Q2] decided:** release-to-focus; second-finger select-to-move.
-- **[Q3] decided:** the shell owns corners only; the canvas is the
-  app's. (Old production table withdrawn.)
+- **[Q2] decided:** release-to-focus; gesture FSM (§3).
+- **[Q3] decided:** the shell owns corners only; canvas is the app's.
+  Inline dispatch withdrawn; all canvas sigils route to rule engine.
 - **[Q4] decided:** drop the `expand`/`shrink` = create/delete
   inference.
-- **[Q5] decided:** full Squeak `TableLayout`, don't cut corners.
-- **[Q6] decided:** no workspaces/desktop metaphor; plane + camera,
-  3D-forward-compat.
+- **[Q5] decided:** full Squeak `TableLayout` — deferred to cut-2
+  Phase 3, not blocked.
+- **[Q6] decided:** no workspaces or desktop metaphor. Plane + camera.
+  3D exploration is a separate stage (Q-3D).
+
+### Open
+
 - **[Q-MULTI] open:** spatial-fly vs Niri-strip for multitasking.
-  Deferred past cut-2 (camera + plane enable either).
+  Camera + plane enable either. Deferred past cut-2.
+- **[Q-3D] open:** when to begin 3D exploration. The sdflisp stub is
+  preserved. Camera model already has Z; no quaternion until needed.
+- **[Q-RIVER] open:** final approach for touch-reactive water. Current
+  plan: texture ground + shader-based ripples. Depth map and parallax
+  effects are aspirational.
 
 ---
 
@@ -233,13 +303,39 @@ Dark, low-key, diffuse-glow; deep blue/indigo with cyan pooling at contacts;
 soft bloom; morphs as *things on a shared horizontal surface* with diffuse
 halos, not windows with hard borders. (Not the later flat app-grid Surface.)
 
-**Recommended default background — "Stream at dusk":** vertical gradient
+**The bottom of the lake — ground texture:** a fullscreen quad behind the
+water, using `texture.png` as the lakebed.  The water shader composites over
+it; the ground is visible through the curl-noise caustic field.  The effect
+should read as *water over a textured floor*.
+
+**Water layer — "Stream at dusk":** vertical gradient
 `#08111c → #0f2030 → #1a2f44` + a **single-pass curl-noise-advection caustic
 streak** field, ~0.02–0.05 UV/s drift, brightest ~5 % of pixels tinted
-`#3d7a8c → #4fd6c4`. Cost ~1–2 ms, no ping-pong. Optionally add a flowing-
-particles layer (≈4–8 k additive sprites, bioluminescent `#4fd6c4`, ~2–4 ms)
-for richness; reserve the expensive shallow-water ripple sim (~6–15 ms) for
-touch/attract *response*, not the always-on base.
+`#3d7a8c → #4fd6c4`. Composited *over* the ground texture with a mix factor,
+so the ground shows through dimly. Cost ~1–2 ms, no ping-pong. Optionally
+add a flowing-particles layer (≈4–8 k additive sprites, bioluminescent
+`#4fd6c4`, ~2–4 ms) for richness.
+
+**Touch response — contact glow + ripple rings via shader uniforms:**
+touch positions are passed as a ring buffer of active contacts.  The
+fragment shader renders:
+
+- **Contact pooling** — a soft cyan glow at each held finger position,
+  following the finger while down (the "cyan pooling at contacts" from
+  the spec). Decays ~0.3 s after lift.
+- **Ripple rings** — concentric rings radiating from each contact.
+  Amplitude proportional to movement speed. Expand and fade over ~1 s.
+  Implemented as a SDF ring field in the fragment shader, summed over
+  contacts.
+- **Inter-ring interference** — rings from multiple fingers cross and
+  add (the SDF field sums naturally).
+
+Cost target: ~1–3 ms for touch response on top of the base shader.
+
+**Future: depth map + parallax (aspirational, not spec'd):** the ground
+texture could sit on a depth map so camera movement produces a parallax
+shift, making the scene feel volumetric.  This is a later enhancement,
+not cut-2.
 
 **Legibility over a moving background — the glass floor (do not skimp):**
 behind every morph, **downsample 2× + dual-Kawase blur** the live background,
@@ -251,41 +347,27 @@ additive contact-glow halo on focus/active. Text is SDF `#eaf4f8` with a
 raw stream). Re-blur at 15–30 Hz for static morphs; full-rate only when
 moving.
 
-**Performance:** curl-noise background + dual-Kawase glass + SDF morphs fits
-~60 fps; the blur is the most expensive part — downsample before blurring,
-dual-Kawase not Gaussian, cache static regions.
+**Performance:** curl-noise water + ground texture + touch ripples + SDF
+morphs fits ~60 fps; the glass blur is the most expensive part — downsample
+before blurring, dual-Kawase not Gaussian, cache static regions.
 
-## Appendix C — plane + camera model (3D-forward-compat)
+## Appendix C — plane + camera model
 
-Constraint: the model must generalize to *a camera moving through a space*,
-so 3D (SDF-field rendering) is a later swap, not a rewrite. Rules cut-2
-follows:
-
-- **World = a plane (not a viewport).** Morphs live at 2D world coords; the
-  camera is an independent, user-controlled thing. The fixed 960×600 frame
-  goes away.
-- **Camera = position + zoom (2D now) = the 2D slice of a 3D camera later.**
-  Model it as `(location vec3) (orientation quat) (scale/zoom)` even in 2D —
-  with `location.z` and `orientation` fixed for now (camera looks straight
-  down -z at the z=0 plane, the `2d-camera` convention). Pan = move `xy`;
-  zoom = adjust an effective `z`/fov. Adding 3D later = unlocking the frozen
-  axes, not changing the camera abstraction.
-- **Morphs stay 2D primitives for now** (SDF-on-a-quad), but their bounds +
-  transform live in *world* space, not screen space. Hit-testing/gesture
-  targeting converts screen→world via the camera inverse (this is the new
-  bit vs. the current fixed-frame code, where screen ≡ world).
-- **Gesture coordinates flow screen → world → zone → target.** Zones (the
-  corners/edges) are defined in *normalised screen space* (they're about the
-  physical device, not the world), so: a contact arrives in screen px →
-  classified as zone (system/object/canvas/edge) → if canvas, projected to
-  world coords for targeting; if a corner/edge, dispatched to the shell.
-- **Pinch = zoom, drag (canvas, >1 finger or chord) = pan** — the liveness
-  channel the spec already streams (`:pinch`, `:drag`). The 3-finger
-  multitask-prefix (Q-MULTI) layers on top of this same camera.
-- **Don't bake 2D-only assumptions:** no "screen width" field on morphs; the
-  camera owns projection; transforms are full affine (already the case via
-  `gl-morph`). A 3D morph later is a different *renderer* for the same
-  world-space transform + camera.
+- **World = a plane.** Morphs live at 2D world coords. The camera is an
+  independent user-controlled thing. The fixed 960x600 frame goes away.
+- **Camera = position (vec3) + orientation (implicit).** Location has x, y
+  for pan and z for zoom (height above the plane). No quaternion for cut-2;
+  the camera looks straight down -Z at the Z=0 plane. Pan moves xy, zoom
+  changes z. Hit-testing and rendering convert screen to world via camera
+  inverse.
+- **Gesture coords flow screen → world → zone → target.** Zones (corners
+  and edges) are defined in normalized screen space (they are about the
+  physical device). A contact arrives in screen px, classified as zone,
+  then if canvas projected to world coords for targeting.
+- **Liveness channel:** `active-captures` streams raw finger positions
+  every frame. The tick handler uses centroid delta for camera control in
+  Movement/Macro modes and distance ratio for pinch-zoom. All live, not
+  gesture-resolved.
 
 ---
 
