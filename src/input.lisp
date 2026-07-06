@@ -148,12 +148,12 @@
           (t
            (let ((mt (classify-multitouch moving)))
              (setf tokens (append tokens (if mt mt (mapcan #'classify moving)))))))
-        ;; zones on position-bearing base tokens (dots)
+        ;; zones on all position-bearing tokens
         (when (zoned-p s)
           (dolist (tok tokens)
-            (when (typep tok 'dot)
-              (let ((p (first (gesture-points tok))))
-                (when p
+            (let ((pts (gesture-points tok)))
+              (when pts
+                (let ((p (first pts)))
                   (setf (gesture-zone tok) (zone-of s (point-x p) (point-y p))))))))
         (setf tokens (nreverse tokens)
               (last-gesture s) tokens)
