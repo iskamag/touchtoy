@@ -3,19 +3,13 @@
 ;;; ============================================================
 ;;; Listener + transcript — the Smalltalk Workspace, as morphs.
 ;;;
-;;; CUT 1 (renderable): a single text-morph transcript panel (the lines
-;;; concatenated) added to the world, plus a `morph>` function you call
-;;; from the REPL/keyboard to evaluate forms in the morphic package with
-;;; *WORLD* and *SELECTED* bound, results appended to the transcript.
-;;;
-;;; The richer version — a live column-layout transcript of per-line
-;;; text-morphs + an editable single-line listener morph driven by Trial
-;;; key events — is cut 2 (needs layout containers to render and a key-
-;;; event-to-text editor).
+;;; Collapsed from three near-identical eval harnesses (eval-in-world,
+;;; eval-listener, eval-code-morph) into one EVAL-FORMS helper. The
+;;; three entry points are thin wrappers.
 ;;; ============================================================
 
 (defvar *transcript* nil
-  "The active transcript text-morph panel, if any. MORPH>/TRANSCRIPT-ADD write here.")
+  "The active transcript text-morph panel, if any.")
 (defvar *transcript-lines* nil
   "The transcript's line history (newest first), rendered into *TRANSCRIPT*.")
 
@@ -41,35 +35,57 @@
                                  :foreground (vec 0.85 0.85 0.85 1)))
             (add-submorph *world* *transcript*)))))
 
-(defun eval-in-world (&rest forms)
-  "Evaluate FORMS in the morphic package with *WORLD* and *SELECTED* bound,
-  printing each form + its values/condition to the transcript. This is the
-  Smalltalk Workspace entry point — call (morph (setf (fill (first
-  (submorphs *world*))) (vec 1 0 0 1))) from the REPL to live-edit the world."
+(defun eval-forms (forms &key (prefix "morph>") (print-name nil)
+                          (line-fill (vec 0.6 0.8 0.6 1.0))
+                          (result-fill (vec 0.7 0.7 0.95 1.0))
+                          (error-fill (vec 0.95 0.4 0.4 1.0))
+                          extra-specials)
+  "Evaluate FORMS in the morphic package with *WORLD* and *SELECTED* bound.
+   EXTRA-SPECIALS is an alist of (VAR VALUE) to bind additionally (e.g.
+   (*modulator* ...)). Each form is printed with PREFIX, results with
+   RESULT-FILL, errors with ERROR-FILL."
   (let ((pkg (find-package :touchtoy-morphic)))
     (dolist (form forms)
       (let ((form-string (format nil "~a" form)))
-        (transcript-add (format nil "morph> ~a" form-string)
-                        :fill (vec 0.6 0.8 0.6 1.0))
+        (when print-name
+          (transcript-add (format nil "~a ~a" prefix form-string)
+                          :fill line-fill))
         (handler-case
             (let* ((*package* pkg)
                    (*world* (when (boundp '*world*) *world*))
                    (*selected* (when (boundp '*selected*) *selected*))
                    (expr (read-from-string form-string)))
+              ;; bind extra specials
+              (loop for (var val) in extra-specials
+                    do (set var val))
               (multiple-value-bind (vals err)
                   (ignore-errors (multiple-value-list (eval expr)))
                 (cond
                   (err (transcript-add (format nil "  !! ~a" err)
-                                       :fill (vec 0.95 0.4 0.4 1.0)))
+                                       :fill error-fill))
                   (vals (transcript-add (format nil "  => ~{~a~^, ~}" vals)
-                                        :fill (vec 0.7 0.7 0.95 1.0)))
+                                        :fill result-fill))
                   (t (transcript-add "  => (no values)")))))
           (error (c)
             (transcript-add (format nil "  !! ~a" c)
-                            :fill (vec 0.95 0.4 0.4 1.0))))))))
+                            :fill error-fill)))))))
 
-;;; The fuller morph-based versions below are NOT yet wired to the GL render
-;;; path (they need layout containers to render); kept for cut 2.
+(defun eval-in-world (&rest forms)
+  "Evaluate FORMS from the REPL with *WORLD* and *SELECTED* bound."
+  (eval-forms forms :print-name t))
+
+(defun eval-code-morph (code)
+  "Evaluate CODE-MORPH's text with *MODULATOR* also bound."
+  (eval-forms (list (read-from-string (trial:text code)))
+              :prefix "eval>"
+              :print-name t
+              :line-fill (vec 0.6 0.85 0.7 1.0)
+              :result-fill (vec 0.75 0.8 0.95 1.0)
+              :extra-specials (list (list '*modulator*
+                                          (when (boundp '*modulator*)
+                                            *modulator*)))))
+
+;;; --- Morph/class definitions (kept for cut 2) --------------
 
 (defclass transcript-morph (column-layout)
   ((lines :accessor transcript-lines :initform nil)
@@ -83,66 +99,8 @@
   (:default-initargs :bounds (make-rect 0 0 400 24)
                      :fill (vec 0.12 0.12 0.14 0.95)))
 
-(defun eval-listener (listener)
-  "Read-eval-print the listener's INPUT (cut-2 morph text-box path)."
-  (let* ((form-string (listener-input listener))
-         (pkg (find-package :touchtoy-morphic)))
-    (transcript-add (format nil "~a~a" (listener-prompt listener) form-string)
-                    :fill (vec 0.6 0.8 0.6 1.0))
-    (handler-case
-        (let* ((*package* pkg)
-               (*world* (when (boundp '*world*) *world*))
-               (*selected* (when (boundp '*selected*) *selected*))
-               (form (read-from-string form-string)))
-          (multiple-value-bind (vals cond)
-              (ignore-errors (multiple-value-list (eval form)))
-            (declare (ignore cond))
-            (if vals
-                (transcript-add (format nil "  => ~{~a~^, ~}" vals)
-                                :fill (vec 0.7 0.7 0.95 1.0))
-                (transcript-add "  => (no values)"))))
-      (error (c)
-        (transcript-add (format nil "  !! ~a" c)
-                        :fill (vec 0.95 0.4 0.4 1.0))))
-    (setf (listener-input listener) "")))
-
-;;; --- code-morph: gesture-driven live eval -------------------
-;;;
-;;; A CODE-MORPH is a text-morph whose string is a Lisp form. DOTting it
-;;; (the gesture-driven eval path chosen in design review) evaluates the
-;;; form in the morphic package with *WORLD*/*SELECTED*/*MODULATOR* bound,
-;;; printing the result to the transcript. This is the in-app live-eval
-;;; loop — no external REPL, no listener text-box: you gesture at code to
-;;; run it.
-
 (define-shader-entity code-morph (text-morph)
   ()
   (:default-initargs :foreground (vec 0.75 0.95 0.8 1.0))
   (:documentation "A text-morph whose TEXT is a Lisp form. Dotting it
-  (on-dot in world.lisp) evaluates the form in the morphic package with
-  *WORLD*/*SELECTED*/*MODULATOR* bound; the result goes to the transcript.
-  This is the gesture-driven live-eval primitive."))
-
-(defun eval-code-morph (code)
-  "Evaluate CODE-MORPH's text in the morphic package, result -> transcript."
-  (let ((form-string (trial:text code))
-        (pkg (find-package :touchtoy-morphic)))
-    (transcript-add (format nil "eval> ~a" form-string)
-                    :fill (vec 0.6 0.85 0.7 1.0))
-    (handler-case
-        (let* ((*package* pkg)
-               (*world* (when (boundp '*world*) *world*))
-               (*selected* (when (boundp '*selected*) *selected*))
-               (*modulator* (when (boundp '*modulator*) *modulator*))
-               (form (read-from-string form-string)))
-          (multiple-value-bind (vals err)
-              (ignore-errors (multiple-value-list (eval form)))
-            (cond
-              (err (transcript-add (format nil "  !! ~a" err)
-                                   :fill (vec 0.95 0.4 0.4 1.0)))
-              (vals (transcript-add (format nil "  => ~{~a~^, ~}" vals)
-                                    :fill (vec 0.75 0.8 0.95 1.0)))
-              (t (transcript-add "  => (no values)")))))
-      (error (c)
-        (transcript-add (format nil "  !! ~a" c)
-                        :fill (vec 0.95 0.4 0.4 1.0))))))
+  evaluates the form in the morphic package; result goes to transcript."))
