@@ -2,12 +2,17 @@
 
 ;;; ============================================================
 ;;; Gesture-language engine
+;;;
+;;; Rules live in *rules*, keyed by CONTEXT OBJECT (see context.lisp).
+;;; When looking up the active context, we walk its parent lineage so
+;;; that a child context (e.g. :morphic) also matches rules registered
+;;; in its parent (:global). *current-context* and set-context live in
+;;; context.lisp.
 ;;; ============================================================
 
 (defparameter *rules* (make-hash-table :test 'eq))
 (defparameter *buffer* nil)
 (defparameter *buffer-max* 32)
-(defparameter *current-context* :global)
 
 ;;; ============================================================
 ;;; Rule registration
@@ -15,7 +20,6 @@
 
 (defstruct rule name context pattern action priority)
 
-(defun set-context (c) (setf *current-context* c))
 (defun reset-buffer () (setf *buffer* nil))
 
 (defun rule< (a b)
@@ -24,16 +28,16 @@
            (> (length (rule-pattern a)) (length (rule-pattern b))))))
 
 (defun register-rule (name context pattern action &key (priority 0))
-  (let ((r (make-rule :name name :context context :pattern pattern
-                      :action action :priority priority)))
-    (setf (gethash context *rules*)
-          (stable-sort (cons r (delete name (gethash context *rules*)
-                                       :key #'rule-name))
+  (let ((ctx (resolve-context context)))
+    (setf (gethash ctx *rules*)
+          (stable-sort (cons (make-rule :name name :context ctx :pattern pattern
+                                        :action action :priority priority)
+                             (delete name (gethash ctx *rules*) :key #'rule-name))
                        #'rule<))
     name))
 
 (defun clear-rules (&optional context)
-  (if context (remhash context *rules*) (clrhash *rules*))
+  (if context (remhash (resolve-context context) *rules*) (clrhash *rules*))
   (values))
 
 (defmacro defrule (name context pattern args &body body)
@@ -111,11 +115,24 @@
         (if failed :fail (nreverse matched)))))
 
 ;;; ============================================================
-;;; Rule lookup
+;;; Rule lookup (walks the active context's parent lineage)
 ;;; ============================================================
 
+(defun %rules-for (context)
+  "All rules visible in CONTEXT: its own plus every ancestor's, merged and
+   priority-sorted. Ancestor rules are appended (lower priority) so a child
+   context can shadow its parent."
+  (let ((seen (make-hash-table :test 'eq))
+        (merged nil))
+    (dolist (ctx (context-lineage (resolve-context context)))
+      (dolist (r (gethash ctx *rules*))
+        (unless (gethash r seen)
+          (setf (gethash r seen) t)
+          (push r merged))))
+    (stable-sort merged #'rule<)))
+
 (defun find-matching-rule (context)
-  (dolist (rule (gethash context *rules*))
+  (dolist (rule (%rules-for context))
     (let ((matched (match-pattern (rule-pattern rule) *buffer*)))
       (unless (eq matched :fail)
         (return-from find-matching-rule (values rule matched))))))
@@ -123,7 +140,7 @@
 (defun buffer-can-extend-p (context)
   (let ((buf-len (length *buffer*)))
     (when (zerop buf-len) (return-from buffer-can-extend-p nil))
-    (dolist (rule (gethash context *rules*))
+    (dolist (rule (%rules-for context))
       (let ((pattern (rule-pattern rule)))
         (when (> (length pattern) buf-len)
           (let ((prefix (subseq pattern 0 buf-len)))
