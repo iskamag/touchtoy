@@ -125,7 +125,7 @@
    forms, refer to *CURRENT-SUMMARY* for the live-summary.
    ACTIVE defaults to T so a base mode can anchor the machine."
   `(progn
-     (defclass ,name (mode) ())
+     (defclass ,name (touchtoy:mode) ())
      (defmethod mode-active-p ((m ,name) (sum live-summary))
        (declare (ignorable m))
        (let ((*current-summary* sum)) ,(or active t)))

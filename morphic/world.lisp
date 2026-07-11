@@ -18,8 +18,7 @@
 ;;;   *SELECTED*  — the morph currently wrapped by a halo (or nil)
 ;;; ============================================================
 
-(declaim (inline df us))
-(defun df (x) (coerce x 'double-float))
+(declaim (inline us))
 (defun us () (floor (* 1000000 (/ (get-internal-real-time)
                                   internal-time-units-per-second))))
 
@@ -223,8 +222,8 @@
 
 (defun camera-pan (world dx dy)
   (let ((z (max (camera-zoom world) 0.001d0)))
-    (decf (camera-x world) (/ (df dx) z))
-    (decf (camera-y world) (/ (df dy) z))
+    (decf (camera-x world) (/ (tt:df dx) z))
+    (decf (camera-y world) (/ (tt:df dy) z))
     (mark-dirty world)))
 
 (defun camera-zoom-to (world factor &optional center-x center-y)
@@ -233,10 +232,10 @@
   (let* ((old-z (camera-zoom world))
          (new-z (clamp (* old-z factor) 0.1d0 10.0d0)))
     (when center-x
-      (let ((wx (/ (df center-x) old-z))
-            (wy (/ (df center-y) old-z)))
-        (setf (camera-x world) (+ (camera-x world) wx (- (/ (df center-x) new-z)))
-              (camera-y world) (+ (camera-y world) wy (- (/ (df center-y) new-z))))))
+      (let ((wx (/ (tt:df center-x) old-z))
+            (wy (/ (tt:df center-y) old-z)))
+        (setf (camera-x world) (+ (camera-x world) wx (- (/ (tt:df center-x) new-z)))
+              (camera-y world) (+ (camera-y world) wy (- (/ (tt:df center-y) new-z))))))
     (setf (camera-zoom world) new-z)
     (mark-dirty world)))
 
@@ -363,8 +362,8 @@
 
 (define-handler (world-morph mouse-press) (pos)
   (setf (world-chord-silence world-morph) 0.0)
-  (let ((x (df (vx pos)))
-        (y (df (- (rect-h (bounds world-morph)) (vy pos)))))
+  (let ((x (tt:df (vx pos)))
+        (y (tt:df (- (rect-h (bounds world-morph)) (vy pos)))))
     (mouse->session world-morph pos #'tt:handle-down)))
 
 (define-handler (world-morph mouse-release) (pos)
@@ -375,8 +374,8 @@
   (mouse->session world-morph pos #'tt:handle-move))
 
 (define-handler (world-morph mouse-scroll) (pos delta)
-  (let ((x (df (vx pos)))
-        (y (df (- (rect-h (bounds world-morph)) (vy pos)))))
+  (let ((x (tt:df (vx pos)))
+        (y (tt:df (- (rect-h (bounds world-morph)) (vy pos)))))
     (camera-zoom-to world-morph (if (> (vy delta) 0) 1.1 0.9) x y)))
 
 ;;; --- Keyboard fallback for modifier state ---------------------
@@ -393,8 +392,8 @@
 (defun mouse->session (world pos session-fn)
   "Feed a Trial mouse position (y-up) into the capture session as the
   :MOUSE fallback finger (y-down, matching morph bounds)."
-  (let ((x (df (vx pos)))
-        (y (df (- (rect-h (bounds world)) (vy pos)))))
+  (let ((x (tt:df (vx pos)))
+        (y (tt:df (- (rect-h (bounds world)) (vy pos)))))
     (setf (world-last-pointer world) (vec x y))
     (funcall session-fn (world-session world) :mouse x y (us))))
 
@@ -404,14 +403,14 @@
   "Convert screen coordinates (y-down, top-left) to world-plane
    coordinates accounting for camera pan and zoom."
   (let* ((zoom (max (camera-zoom world) 0.001d0))
-         (wx (+ (/ (df sx) zoom) (camera-x world)))
-         (wy (+ (/ (df sy) zoom) (camera-y world))))
+         (wx (+ (/ (tt:df sx) zoom) (camera-x world)))
+         (wy (+ (/ (tt:df sy) zoom) (camera-y world))))
     (values wx wy)))
 
 (defun world->screen (world wx wy)
   (let* ((zoom (camera-zoom world))
-         (sx (* (- (df wx) (camera-x world)) zoom))
-         (sy (* (- (df wy) (camera-y world)) zoom)))
+         (sx (* (- (tt:df wx) (camera-x world)) zoom))
+         (sy (* (- (tt:df wy) (camera-y world)) zoom)))
     (values sx sy)))
 
 ;;; --- Gesture dispatch (the resolve callback) ------------------
