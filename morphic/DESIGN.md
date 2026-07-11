@@ -371,5 +371,81 @@ before blurring, dual-Kawase not Gaussian, cache static regions.
 
 ---
 
+## 9. Refactored gesture-language runtime (code as of `morphic-next`)
+
+### 9.1 Base library (`src/`, package `:touchtoy`)
+
+**`math.lisp`** — `tt:df` (double-float coercion), `tt:centroid-xy` (centroid
+of `(x y)` pairs). Previously duplicated in `input.lisp`, `world.lisp`, and
+`math.lisp`; now a single shared source.
+
+**`context.lisp`** — A `context` CLOS class with `name`, `parent`, and a
+rules slot. `defcontext` declares a context keyword with optional parent and
+docstring. The rule engine (`language.lisp`) keys its `*rules*` hash-table
+on context objects, and `find-matching-rule` / `buffer-can-extend-p` walk the
+context's parent lineage so child contexts (e.g. `:morphic`, parent `:global`)
+inherit parent rules. `set-context` and `resolve-context` accept either a
+context object or a keyword.
+
+**`zones.lisp`** — `zone-layout` class with edge/corner geometry; generic
+`classify-zone` returns `:corner-system`, `:corner-object`, `:edge`, or
+`:canvas`. Two presets: `laptop-layout` (left-edge band, SW=system, NW=object)
+and `desktop-layout` (right-edge). Mirror support flips the user's left/right.
+Other devices (tablet, Steam Deck) would define new layouts or override
+`summarize` on their device-model.
+
+**`modes.lisp`** — Declarative modal FSM. A `mode` CLOS class with generic
+hooks `mode-active-p` (guard), `mode-enter`, `mode-exit`, `mode-live`.
+`defmode` macro registers a mode instance. `update-modes` evaluates guards
+in priority order, runs enter/exit on transitions. `run-mode-live` invokes
+the active mode's per-tick hook. A `live-summary` CLOS class carries the
+two-axis state the FSM reasons over: (1) the modifier's structured
+description (hand/position/zone), (2) the canvas-finger count. Modifiers
+are device-agnostic `(kind . anchor)` descriptors (e.g. `(:screen . :corner-sw)`,
+`(:morph . <obj>)`, `(:button . :grip-l)`), not pre-flattened keywords.
+
+**`device.lisp`** — `device-model` CLOS class with `zone-layout` and
+generics `summarize` (returns `live-summary`) and `build-modes`. The
+`summarize` method translates raw `active-captures` into structured
+modifier descriptors. A `laptop-device` concrete subclass ships.
+
+### 9.2 Morphic layer (`morphic/`, package `:touchtoy-morphic`)
+
+**`world.lisp`** — The FSM is no longer a hardcoded `case` in the tick
+method. `install-laptop-modes` registers 7 `tt:defmode` declarations:
+`corner-system`, `corner-object`, `focus`, `movement`, `macro`, `canvas`,
+`normal`. Each tick calls `classify-fingers` → `build-summary` →
+`tt:update-modes` + `tt:run-mode-live`. The device model (`laptop-device`)
+controls zone detection via its `zone-layout`. Focus lift detection (release-
+aim) still runs in the tick, but the camera/centroid tracking lives in the
+mode `:live` hooks. `dispatch-from-gestures` routes resolved sigils to the
+rule engine except in live modes (focus/movement/macro/canvas) where they
+are consumed by the shell.
+
+**`listener.lisp`** — Three harnesses (`eval-in-world`, `eval-listener`,
+`eval-code-morph`) collapsed into one `eval-forms` helper with keyword
+configuration for prefix, fill colors, and extra special-variable bindings.
+
+**`layouts.lisp`** — `background-morph` and `gl-background-morph` coexist:
+the GL variant aliases `fill` → `trial:color` so the same `(fill m)` accessor
+works on both.
+
+**`canvas.lisp`** — Removed dead `sd2-rounded-box` and `sd2-ellipse` (unused;
+3D `sdf.lisp` has the math).
+
+### 9.3 Protocols, not apps
+
+The pre-spec: *"the meaning of the gesture sequence does not have to be
+defined hierarchically ... it is more helpful to call this a language, than
+a mapping."* The refactor respects this by keeping the rule engine as the
+sole interaction model: the FSM only selects *which context* is active (the
+modifier-position context), never consumes the gesture grammar itself.
+The `apps/` directory contains SDL2-based reference implementations of the
+capture/classify loop; they are not the applications users build in this
+system. The morphic surface is the intended host for user apps, and its
+gesture boundary (§4) ensures the shell never squats on the canvas language.
+
+---
+
 *This document is meant to be edited. Mark decisions as **[decided]**
 when we close a question.*

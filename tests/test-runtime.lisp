@@ -1,9 +1,12 @@
 ;;; Runtime tests for the gesture-language runtime: math, contexts (CLOS),
 ;;; zones (device layouts), the declarative modal FSM, and device models.
-;;; Loads touchtoy, then runs. No GL needed.
+;;; Loads with: sbcl --load quicklisp/setup.lisp
+;;;   --eval '(asdf:load-system :touchtoy :force t)'
+;;;   --load tests/test-runtime.lisp
+;;;   --eval '(touchtoy-runtime-tests::run)'
 (require :asdf)
 (asdf:load-system :fiveam)
-(asdf:load-system :touchtoy :force t)
+(asdf:load-system :touchtoy)
 
 (defpackage #:touchtoy-runtime-tests
   (:use #:cl #:5am #:touchtoy)
