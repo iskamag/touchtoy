@@ -1,117 +1,12 @@
 (in-package #:touchtoy-morphic)
 
-;;; ============================================================
-;;; The world — the root morph + the Trial scene host + the input
-;;; bridge + the gesture FSM (DESIGN §3).
-;;;
-;;; WORLD-MORPH is a GL-BACKGROUND-MORPH (backdrop). It owns a
-;;; touchtoy INPUT-SESSION and runs the gesture finite state machine
-;;; every frame from active-captures.
-;;;
-;;; Coordinate convention: the capture engine and morph bounds are
-;;; both +Y DOWN, top-left origin. Trial's mouse positions are +Y UP,
-;;; so we flip on the way into the session; dispatch happens in morph
-;;; (y-down) space, matching BOUNDS.
-;;;
-;;; Runtime globals for the listener/REPL:
-;;;   *WORLD*     — the active world-morph
-;;;   *SELECTED*  — the morph currently wrapped by a halo (or nil)
-;;; ============================================================
+(defvar *shell-modes* nil)
+(defvar *pending-modulator* nil)
 
 (declaim (inline us))
 (defun us () (floor (* 1000000 (/ (get-internal-real-time)
                                   internal-time-units-per-second))))
 
-;;; --- Edge/corner zone detection -------------------------------
-
-(defparameter *edge-width-ratio* 0.12
-  "Fraction of screen width used for the left-edge modifier band.")
-
-(defun compute-edge-zone (x y w h &key (mirror nil))
-  "Classify screen position (X,Y) within a (W,H) frame into an edge zone.
-   Returns :corner-nw, :corner-sw, :edge, :corner-ne, :corner-se, or
-   :canvas.  Lefty MIRROR flips to the right edge."
-  (let ((left-edge (< x (* (if mirror (- 1 *edge-width-ratio*) *edge-width-ratio*) w)))
-        (right-edge (> x (* (if mirror *edge-width-ratio* (- 1 *edge-width-ratio*)) w)))
-        (top-third (< y (* 1/3 h)))
-        (bot-third (> y (* 2/3 h))))
-    (cond
-      ((and left-edge top-third) :corner-nw)
-      ((and left-edge bot-third) :corner-sw)
-      (left-edge :edge)
-      ((and right-edge top-third) :corner-ne)
-      ((and right-edge bot-third) :corner-se)
-      (right-edge :edge)
-      (t :canvas))))
-
-;;; --- FSM state keywords ---------------------------------------
-
-(defun fsm-states ()
-  '(:normal :canvas :focus :movement :macro :corner-system :corner-object))
-
-;;; --- World class ----------------------------------------------
-
-(define-shader-entity world-morph (gl-background-morph trial:listener)
-  ((session           :accessor world-session :initform nil)
-   (touchpad          :accessor world-touchpad :initform nil)
-   (last-pointer      :accessor world-last-pointer :initform (vec 0 0))
-   ;; gesture FSM
-   (gesture-mode      :accessor world-gesture-mode :initform :normal)
-   (prev-gesture-mode :accessor world-prev-gesture-mode :initform nil)
-   (hovered-morph     :accessor world-hovered-morph :initform nil)
-   (focus-cursor-x    :accessor world-focus-cursor-x :initform 0.0d0)
-   (focus-cursor-y    :accessor world-focus-cursor-y :initform 0.0d0)
-   ;; previous frame's finger ids for lift detection
-   (prev-edge-ids     :accessor world-prev-edge-ids :initform nil)
-   (prev-canvas-ids   :accessor world-prev-canvas-ids :initform nil)
-   ;; keyboard modifier state (Alt key → synthetic edge finger)
-   (modifier-held     :accessor world-modifier-held :initform nil)
-   ;; lefty mirror
-   (mirror-edges      :accessor world-mirror-edges :initform nil)
-   ;; chord-silence timeout (jester2 witch pattern)
-   (chord-silence     :accessor world-chord-silence :initform 0.0)
-   (chord-timeout     :accessor world-chord-timeout :initform 0.5)
-   ;; camera on the plane
-   (camera-x          :initform 0.0d0 :accessor camera-x)
-   (camera-y          :initform 0.0d0 :accessor camera-y)
-   (camera-zoom       :initform 1.0d0 :accessor camera-zoom)
-   ;; live pinch/move tracking
-   (pinch-last-dist   :accessor world-pinch-last-dist :initform nil)
-   (move-centroid     :accessor world-move-centroid :initform nil))
-  (:default-initargs :bounds (make-rect 0 0 960 600)
-                     :fill (vec 0.0 0.0 0.0 0.0))
-  (:documentation "Root morph of a morphic world. Hosts the gesture FSM,
-  bridges touchtoy capture engine into the rule engine, and controls the
-  camera on the plane."))
-
-;; The river renders behind morphs; skip the world root's solid quad.
-(defmethod render ((w world-morph) (program shader-program))
-  (values))
-
-(defmethod initialize-instance :after ((w world-morph) &key
-                                       (try-touchpad t) (touchpad-grab t))
-  (setf (world-session w)
-        (tt:make-input-session
-         :width (truncate (rect-w (bounds w)))
-         :height (truncate (rect-h (bounds w)))
-         :on-resolve (lambda (tokens mod-state)
-                       (dispatch-from-gestures w tokens mod-state))))
-  (when try-touchpad
-    (let ((path (tt:find-touchpad)))
-      (when path
-        (handler-case
-            (setf (world-touchpad w)
-                  (tt:make-touchpad-source path (world-session w)
-                                           (truncate (rect-w (bounds w)))
-                                           (truncate (rect-h (bounds w)))
-                                           :grab touchpad-grab))
-          (error (c)
-            (v:info :morphic "touchpad ~a open failed (~a); mouse fallback" path c))))))
-  (install-corner-rules w))
-
-(defmethod trial:finalize :before ((w world-morph))
-  (when (world-touchpad w)
-    (ignore-errors (tt:close-touchpad (world-touchpad w)))))
 
 ;;; --- Event pool repair (Trial stale-FASL workaround) ---------
 
@@ -131,94 +26,6 @@
   (warm-event-pool 'trial:key-release '(:key nil :modifiers nil :repeat nil))
   (warm-event-pool 'trial:text-entered '(:text "" :replace nil)))
 
-;;; --- FSM helpers ----------------------------------------------
-
-(defun classify-fingers (world)
-  "Read active-captures, classify each finger into edge vs canvas.
-   Returns (EDGE-FINGERS CANVAS-FINGERS) where each entry is
-   (FINGER-ID ZONE (X Y) STROKE)."
-  (let ((mirror (world-mirror-edges world))
-        (w (rect-w (bounds world)))
-        (h (rect-h (bounds world)))
-        edge canvas)
-    (maphash
-     (lambda (id stroke)
-       (let* ((pt (first (tt:stroke-points stroke)))
-              (x (if pt (point-x pt) 0.0d0))
-              (y (if pt (point-y pt) 0.0d0))
-              (zone (compute-edge-zone x y w h :mirror mirror)))
-         (if (eql zone :canvas)
-             (push (list id zone x y stroke) canvas)
-             (push (list id zone x y stroke) edge))))
-     (tt:active-captures (world-session world)))
-    ;; synthetic edge entry from keyboard modifier (Alt counts as 2
-    ;; edge fingers, entering Canvas mode, matching DESIGN §3).
-    (when (world-modifier-held world)
-      (push (list :modifier :edge 0.0d0 0.0d0 nil) edge)
-      (push (list :modifier :edge 0.0d0 0.0d0 nil) edge))
-    (values edge canvas)))
-
-(defun collect-finger-ids (world)
-  "Returns (EDGE-IDS CANVAS-IDS) with keyboard modifier included."
-  (let ((mirror (world-mirror-edges world))
-        (w (rect-w (bounds world)))
-        (h (rect-h (bounds world)))
-        edge canvas)
-    (maphash
-     (lambda (id stroke)
-       (let* ((pt (first (tt:stroke-points stroke)))
-              (x (if pt (point-x pt) 0.0d0))
-              (y (if pt (point-y pt) 0.0d0))
-              (zone (compute-edge-zone x y w h :mirror mirror)))
-         (if (eql zone :canvas) (push id canvas) (push id edge))))
-     (tt:active-captures (world-session world)))
-    (when (world-modifier-held world)
-      (push :modifier edge) (push :modifier edge))
-    (values edge canvas)))
-
-(defun fsm-state-for (n-edge n-canvas edge-fingers)
-  "Compute the FSM state from finger counts and edge zones."
-  (cond
-    ;; Corner zones take priority (within the edge band)
-    ((and (= n-edge 1) (= n-canvas 0)
-          (member :corner-sw (mapcar #'second edge-fingers)))
-     :corner-system)
-    ((and (= n-edge 1) (= n-canvas 0)
-          (member :corner-nw (mapcar #'second edge-fingers)))
-     :corner-object)
-    ;; Two edge fingers → canvas-derived mode
-    ((>= n-edge 2)
-     (cond
-       ((>= n-canvas 3) :macro)
-       ((= n-canvas 2)  :movement)
-       ((= n-canvas 1)  :focus)
-       (t                :canvas)))
-    ;; No edge fingers → normal
-    ((= n-edge 0)
-     :normal)
-    ;; Single edge finger elsewhere (not corner) → treat as normal
-    (t :normal)))
-
-(defun transition-state (world new-state old-state)
-  "Execute entry/exit actions for state transitions."
-  (setf (world-prev-gesture-mode world) old-state)
-  (setf (world-gesture-mode world) new-state)
-  ;; Tracking variables from the old state are invalidated.
-  (setf (world-move-centroid world) nil
-        (world-pinch-last-dist world) nil)
-  (v:info :morphic "FSM: ~a → ~a" old-state new-state)
-  (case new-state
-    (:normal
-     (setf (world-hovered-morph world) nil
-           (world-focus-cursor-x world) 0.0d0
-           (world-focus-cursor-y world) 0.0d0)
-     (update-cursor world))))
-
-(defun update-cursor (world)
-  "Visual feedback for the current FSM state (stub: log only)."
-  (v:info :morphic "cursor mode: ~a" (world-gesture-mode world)))
-
-;;; --- Live camera control --------------------------------------
 
 (defun camera-pan (world dx dy)
   (let ((z (max (camera-zoom world) 0.001d0)))
@@ -239,165 +46,6 @@
     (setf (camera-zoom world) new-z)
     (mark-dirty world)))
 
-(defun centroid-of (canvas-fingers)
-  "Compute centroid (cx cy) of canvas finger positions."
-  (when canvas-fingers
-    (let ((n (length canvas-fingers)))
-      (values (/ (loop for f in canvas-fingers sum (third f)) n)
-              (/ (loop for f in canvas-fingers sum (fourth f)) n)))))
-
-;;; --- Trial event handlers -------------------------------------
-
-(define-handler (world-morph tick) (dt)
-  ;; Pump touchpad each frame (touchpad is primary input).
-  (when (world-touchpad world-morph)
-    (ignore-errors (tt:pump-touchpad (world-touchpad world-morph))))
-  ;; Resolve any grace-timed group.
-  (tt:maybe-emit (world-session world-morph) (us))
-  ;; Chord-silence timeout: flush partial gesture sequences.
-  (incf (world-chord-silence world-morph) dt)
-  (when (and tt:*buffer* (> (world-chord-silence world-morph)
-                             (world-chord-timeout world-morph)))
-    (flush-dispatch world-morph)
-    (setf (world-chord-silence world-morph) 0.0))
-
-  ;; --- Detect finger lifts (release-aim in Focus mode) ---
-  (multiple-value-bind (cur-edge cur-canvas) (collect-finger-ids world-morph)
-    (let ((old-mode (world-gesture-mode world-morph)))
-      (when (and (eq old-mode :focus)
-                 (world-prev-canvas-ids world-morph))
-        ;; Check if any canvas finger lifted
-        (let ((lifted (set-difference (world-prev-canvas-ids world-morph)
-                                      cur-canvas)))
-          (when lifted
-            (handle-focus-selection world-morph nil)
-            ;; Stay in canvas-derived mode, but don't overwrite state
-            ;; (the FSM below will recompute from captures)
-            )))
-      (setf (world-prev-edge-ids world-morph) cur-edge
-            (world-prev-canvas-ids world-morph) cur-canvas)))
-
-  ;; --- FSM logic from active captures ---
-  (multiple-value-bind (edge-fingers canvas-fingers)
-      (classify-fingers world-morph)
-    (let* ((n-edge (length edge-fingers))
-           (n-canvas (length canvas-fingers))
-           (old-state (world-gesture-mode world-morph))
-           (new-state (fsm-state-for n-edge n-canvas edge-fingers)))
-      ;; Transition if state changed
-      (unless (eq new-state old-state)
-        (transition-state world-morph new-state old-state))
-
-      ;; --- Live actions per state ---
-      (case new-state
-        (:normal
-         ;; Reset pinch/move tracking when leaving canvas-derived mode
-         (setf (world-pinch-last-dist world-morph) nil
-               (world-move-centroid world-morph) nil))
-
-        (:focus
-         (when (= n-canvas 1)
-           (let ((f (first canvas-fingers)))
-             (setf (world-focus-cursor-x world-morph) (third f)
-                   (world-focus-cursor-y world-morph) (fourth f))
-             ;; update hover for visual feedback
-             (multiple-value-bind (wx wy)
-                 (screen->world world-morph (third f) (fourth f))
-               (setf (world-hovered-morph world-morph)
-                     (or (frontmost-at world-morph wx wy)
-                         world-morph))))))
-
-        (:movement
-         ;; 2 canvas fingers → live camera pan from centroid delta
-         (let ((centroid (multiple-value-list (centroid-of canvas-fingers))))
-           (when (= n-canvas 2)
-             (let* ((prev (world-move-centroid world-morph))
-                    (cx (first centroid))
-                    (cy (second centroid)))
-               (when prev
-                 (camera-pan world-morph (- cx (first prev)) (- cy (second prev))))
-               (setf (world-move-centroid world-morph) (list cx cy)))
-             (setf (world-pinch-last-dist world-morph) nil))))
-
-        (:macro
-         ;; 3 canvas fingers → pan + zoom
-         (when (= n-canvas 3)
-           (let* ((centroid (multiple-value-list (centroid-of canvas-fingers)))
-                  (cx (first centroid))
-                  (cy (second centroid)))
-             ;; Pan from centroid delta
-             (let ((prev (world-move-centroid world-morph)))
-               (when prev
-                 (camera-pan world-morph (- cx (first prev)) (- cy (second prev)))))
-             (setf (world-move-centroid world-morph) (list cx cy))
-             ;; distance-based zoom (bounding box diagonal of all fingers)
-             (let* ((xs (mapcar (lambda (f) (third f)) canvas-fingers))
-                    (ys (mapcar (lambda (f) (fourth f)) canvas-fingers))
-                    (minx (reduce #'min xs))
-                    (maxx (reduce #'max xs))
-                    (miny (reduce #'min ys))
-                    (maxy (reduce #'max ys))
-                    (d (sqrt (+ (* (- maxx minx) (- maxx minx))
-                                (* (- maxy miny) (- maxy miny))))))
-               (when (and (world-pinch-last-dist world-morph)
-                          (> (world-pinch-last-dist world-morph) 0) (> d 0))
-                 (let ((ratio (/ d (world-pinch-last-dist world-morph))))
-                   (camera-zoom-to world-morph ratio cx cy)))
-               (setf (world-pinch-last-dist world-morph) d)))))
-
-
-        ;; Canvas mode: reset tracking, no live action
-        (:canvas
-         (setf (world-pinch-last-dist world-morph) nil
-               (world-move-centroid world-morph) nil))
-
-        ;; Corner modes: no live canvas action
-        (:corner-system :corner-object
-         (setf (world-pinch-last-dist world-morph) nil
-                (world-move-centroid world-morph) nil))))))
-
-;;; --- Mouse fallback handlers ----------------------------------
-;;; Mouse feeds the capture session as finger :mouse.
-;;; With Alt held, the keyboard modifier synth triggers Canvas mode.
-
-(define-handler (world-morph mouse-press) (pos)
-  (setf (world-chord-silence world-morph) 0.0)
-  (let ((x (tt:df (vx pos)))
-        (y (tt:df (- (rect-h (bounds world-morph)) (vy pos)))))
-    (mouse->session world-morph pos #'tt:handle-down)))
-
-(define-handler (world-morph mouse-release) (pos)
-  (setf (world-chord-silence world-morph) 0.0)
-  (mouse->session world-morph pos #'tt:handle-up))
-
-(define-handler (world-morph mouse-move) (pos)
-  (mouse->session world-morph pos #'tt:handle-move))
-
-(define-handler (world-morph mouse-scroll) (pos delta)
-  (let ((x (tt:df (vx pos)))
-        (y (tt:df (- (rect-h (bounds world-morph)) (vy pos)))))
-    (camera-zoom-to world-morph (if (> (vy delta) 0) 1.1 0.9) x y)))
-
-;;; --- Keyboard fallback for modifier state ---------------------
-
-(define-handler (world-morph key-press) (key)
-  (case key
-    (:alt-left (setf (world-modifier-held world-morph) t))
-    (:q (quit *context*))))
-
-(define-handler (world-morph key-release) (key)
-  (when (eql key :alt-left)
-    (setf (world-modifier-held world-morph) nil)))
-
-(defun mouse->session (world pos session-fn)
-  "Feed a Trial mouse position (y-up) into the capture session as the
-  :MOUSE fallback finger (y-down, matching morph bounds)."
-  (let ((x (tt:df (vx pos)))
-        (y (tt:df (- (rect-h (bounds world)) (vy pos)))))
-    (setf (world-last-pointer world) (vec x y))
-    (funcall session-fn (world-session world) :mouse x y (us))))
-
-;;; --- Coordinate conversion ------------------------------------
 
 (defun screen->world (world sx sy)
   "Convert screen coordinates (y-down, top-left) to world-plane
@@ -413,83 +61,6 @@
          (sy (* (- (tt:df wy) (camera-y world)) zoom)))
     (values sx sy)))
 
-;;; --- Gesture dispatch (the resolve callback) ------------------
-;;;
-;;; Called on gesture resolution (finger lift).  Routes gestures
-;;; according to the current FSM state:
-;;;   :normal            → feed rule engine (app's language)
-;;;   :corner-system     → feed rule engine (shell world commands)
-;;;   :corner-object     → feed rule engine (shell object commands)
-;;;   :focus             → handle selection, do NOT feed rule engine
-;;;   :movement / :macro → state transition only, sigils are consumed
-;;;   :canvas            → edge fingers lifted, no-op
-;;;
-;;; Productions (defrule) in the :morphic context handle the shell
-;;; commands; the app registers its own context.
-
-(defvar *modulator* nil
-  "Concurrent left-hand modulator state from the last resolve.")
-(defvar *pending-modulator* nil)
-
-(defun dispatch-from-gestures (world tokens mod-state)
-  "Called on gesture resolution (last finger lifts).  The FSM tick
-   handler already handles per-frame state transitions and lift
-   detection (focus selection).  This function only routes resolved
-   sigils into the rule engine in modes where the app owns them.
-   State transitions happen in the tick handler, not here."
-  (setf *pending-modulator* mod-state)
-  (setf (world-chord-silence world) 0.0)
-  (let* ((*modulator* mod-state)
-         (mode (world-gesture-mode world))
-         (non-mods (remove-if (lambda (tok) (eq (gesture-kind tok) :modifier))
-                              tokens)))
-    (case mode
-      ;; App modes: feed sigils to rule engine.
-      ((:normal :corner-system :corner-object)
-       (feed-sigils world non-mods))
-      ;; Shell modes: sigils are consumed by the shell (live camera
-      ;; control in movement/macro, release-aim in focus).  The lift
-      ;; detection in the tick handler handles focus selection.
-      ;; State transitions are recomputed from active-captures.
-      ((:focus :movement :macro :canvas)
-       (values)))))
-
-(defun feed-sigils (world sigils)
-  "Feed resolved gesture sigils into the rule engine under :morphic."
-  (declare (ignore world))
-  (when sigils
-    (tt:set-context :morphic)
-    (dolist (g sigils)
-      (tt:feed-gesture g :morphic))))
-
-(defun flush-dispatch (world)
-  "Flush the gesture buffer on chord timeout."
-  (declare (ignore world))
-  (let ((*modulator* *pending-modulator*))
-    (tt:set-context :morphic)
-    (tt:flush-buffer :morphic)))
-
-;;; --- Focus selection ------------------------------------------
-
-(defun handle-focus-selection (world tokens)
-  "Release-aim: select the morph under the tracked focus cursor.
-   Uses the focus cursor position tracked by the FSM tick handler.
-   If tokens contain a dot or line, use its position instead."
-  (let* ((pos (or (gesture-position (first tokens))
-                  (list (world-focus-cursor-x world)
-                        (world-focus-cursor-y world))))
-         (sx (first pos))
-         (sy (second pos)))
-    (multiple-value-bind (wx wy) (screen->world world sx sy)
-      (let ((target (frontmost-at world wx wy)))
-        (cond
-          ((null target)
-           (dismiss-halo)
-           (setf *selected* nil))
-          (t
-           (setf *selected* target)
-           (show-halo-for target)
-           (v:info :morphic "focus selected: ~a" target)))))))
 
 (defun gesture-position (g)
   "Extract position from a resolved gesture, if available."
@@ -498,31 +69,252 @@
       (when pts
         (list (point-x (first pts)) (point-y (first pts)))))))
 
-;;; --- Corner shell productions (defrule) ------------------------
 
-(defun install-corner-rules (world)
-  "Register shell productions for corner gestures under :morphic."
-  (declare (ignore world))
+(defclass morphic-input-session (tt:input-session)
+  ((world :initarg :world :reader session-world)))
 
-  ;; System corner (SW): circle half-scratch → listener/dismiss
-  (tt:defrule system-listener :morphic
-      ((g :half-scratch :zone :sw :inner :circle)) (g)
-    (declare (ignore g))
-    (v:info :morphic "system corner: toggle listener")
-    ;; TODO: open/focus the listener morph
-    )
+(define-shader-entity world-morph (gl-background-morph trial:listener)
+  ((session :accessor world-session)
+   (device :initarg :device :initform (make-instance 'tt:laptop-device) :accessor world-device)
+   (modes :initarg :modes :initform *shell-modes* :accessor world-modes)
+   (mode :initform nil :accessor world-mode)
+   (gesture-mode :initform :normal :accessor world-gesture-mode)
+   (input-mode :initform :normal :accessor world-input-mode)
+   (buffer :initform nil :accessor world-buffer)
+   (buffer-context :initform nil :accessor world-buffer-context)
+   (modulator :initform nil :accessor world-modulator)
+   (selected :initform nil :accessor world-selected)
+   (touchpad :initform nil :accessor world-touchpad)
+   (modifier-held :initform nil :accessor world-modifier-held)
+   (mirror-edges :initarg :mirror-edges :initform nil :accessor world-mirror-edges)
+   (focus-cursor :initform (vec 0 0) :accessor world-focus-cursor)
+   (previous-summary :initform nil :accessor world-previous-summary)
+   (move-centroid :initform nil :accessor world-move-centroid)
+   (pinch-last-dist :initform nil :accessor world-pinch-last-dist)
+   (halo-drag :initform nil :accessor world-halo-drag)
+   (chord-silence :initform 0 :accessor world-chord-silence)
+   (chord-timeout :initform 0.5 :accessor world-chord-timeout)
+   (camera-x :initform 0.0d0 :accessor camera-x)
+   (camera-y :initform 0.0d0 :accessor camera-y)
+   (camera-zoom :initform 1.0d0 :accessor camera-zoom))
+  (:default-initargs :bounds (make-rect 0 0 960 600) :fill (vec 0 0 0 0)))
+(defmethod render ((world world-morph) (program shader-program)) (values))
+(defmethod initialize-instance :after ((world world-morph) &key (try-touchpad t) (touchpad-grab t))
+  (setf (world-session world)
+        (make-instance 'morphic-input-session :world world :history-limit 32
+          :width (rect-w (bounds world)) :height (rect-h (bounds world))
+          :on-resolve (lambda (tokens modifiers) (dispatch-from-gestures world tokens modifiers))))
+  (let ((tt:*modes* (world-modes world)))
+    (tt:build-modes (world-device world))
+    (setf (world-modes world) tt:*modes*))
+  (when try-touchpad
+    (let ((path (tt:find-touchpad)))
+      (when path
+        (handler-case
+            (setf (world-touchpad world) (tt:make-touchpad-source path (world-session world)
+               (truncate (rect-w (bounds world))) (truncate (rect-h (bounds world))) :grab touchpad-grab))
+          (error (c) (v:info :morphic "Touchpad unavailable: ~a" c)))))))
+(defmethod trial:finalize :before ((world world-morph))
+  (when (world-touchpad world) (tt:close-touchpad (world-touchpad world))))
 
-  ;; Object corner (NW): circle half-scratch → inspect focused morph
-  (tt:defrule object-inspect :morphic
-      ((g :half-scratch :zone :nw :inner :circle)) (g)
-    (declare (ignore g))
-    (when *selected*
-      (v:info :morphic "inspect ~a" *selected*)
-      (inspect-morph *selected*))))
+(defun focus-morph (world morph)
+  (setf (world-selected world) morph *selected* morph)
+  (if morph (show-halo-for morph) (dismiss-halo))
+  morph)
+(defun focus-at-cursor (world)
+  (unless (world-halo-drag world)
+    (let ((pos (world-focus-cursor world)))
+      (multiple-value-bind (x y) (screen->world world (vx pos) (vy pos))
+        (let ((target (frontmost-at world x y)))
+          (unless (typep target 'handle-morph)
+            (focus-morph world (unless (eq target world) target))))))))
 
-;;; --- Old direct-manipulation helpers (removed) ----------------
-;;;
-;;; The old on-dot, on-line, on-zoom, halo-active-p are withdrawn.
-;;; Selection is via release-aim (Focus state). Morph movement is
-;;; the app's responsibility via defrule productions.
-;;; Camera control is live via FSM Movement/Macro states.
+(defun summarize-world (world)
+  (setf (tt:layout-mirror (tt:device-zone-layout (world-device world))) (world-mirror-edges world))
+  (let ((summary (tt:summarize (world-device world) (world-session world))))
+    (setf (tt:summary-owner summary) world)
+    (when (world-modifier-held world)
+      (incf (tt:n-modifier summary) 2)
+      (push '(:button . :alt) (tt:modifiers summary)))
+    summary))
+
+(defun enter-shell-mode (summary name)
+  (let ((world (tt:summary-owner summary)))
+    (setf (world-gesture-mode world) name
+          (world-move-centroid world) nil (world-pinch-last-dist world) nil)))
+(defun live-focus (summary)
+  (let* ((world (tt:summary-owner summary)) (finger (first (tt:canvas-fingers summary))))
+    (when finger (setf (world-focus-cursor world) (vec (second finger) (third finger))))))
+(defun live-camera (summary &optional (gain 1))
+  (let* ((world (tt:summary-owner summary)) (fingers (tt:canvas-fingers summary))
+         (points (mapcar #'cdr fingers)))
+    (multiple-value-bind (x y) (tt:centroid-xy points)
+      (let ((previous (world-move-centroid world))
+            (spread (sqrt (/ (loop for (px py) in points sum (+ (expt (- px x) 2) (expt (- py y) 2)))
+                             (max 1 (length points))))))
+        (when previous (camera-pan world (* gain (- x (first previous))) (* gain (- y (second previous)))))
+        (when (and (world-pinch-last-dist world) (> (world-pinch-last-dist world) 0) (> spread 0))
+          (camera-zoom-to world (expt (/ spread (world-pinch-last-dist world)) gain) x y))
+        (setf (world-move-centroid world) (list x y) (world-pinch-last-dist world) spread)))))
+
+(tt:defmode normal-mode :priority 0
+  :enter (enter-shell-mode tt:*current-summary* :normal))
+(tt:defmode canvas-mode :priority 10
+  :active (>= (tt:n-modifier tt:*current-summary*) 2)
+  :enter (enter-shell-mode tt:*current-summary* :canvas))
+(tt:defmode focus-mode :priority 20
+  :active (and (>= (tt:n-modifier tt:*current-summary*) 2) (= (tt:n-canvas tt:*current-summary*) 1))
+  :enter (enter-shell-mode tt:*current-summary* :focus)
+  :live (live-focus tt:*current-summary*))
+(tt:defmode movement-mode :priority 20
+  :active (and (>= (tt:n-modifier tt:*current-summary*) 2) (= (tt:n-canvas tt:*current-summary*) 2))
+  :enter (enter-shell-mode tt:*current-summary* :movement)
+  :live (live-camera tt:*current-summary*))
+(tt:defmode macro-mode :priority 20
+  :active (and (>= (tt:n-modifier tt:*current-summary*) 2) (>= (tt:n-canvas tt:*current-summary*) 3))
+  :enter (enter-shell-mode tt:*current-summary* :macro)
+  :live (live-camera tt:*current-summary* 2))
+(tt:defmode system-corner-mode :priority 30
+  :active (and (= (tt:n-modifier tt:*current-summary*) 1) (zerop (tt:n-canvas tt:*current-summary*))
+               (member :corner-system (tt:modifier-zones tt:*current-summary*)))
+  :enter (enter-shell-mode tt:*current-summary* :corner-system))
+(tt:defmode object-corner-mode :priority 30
+  :active (and (= (tt:n-modifier tt:*current-summary*) 1) (zerop (tt:n-canvas tt:*current-summary*))
+               (member :corner-object (tt:modifier-zones tt:*current-summary*)))
+  :enter (enter-shell-mode tt:*current-summary* :corner-object))
+(setf *shell-modes* (remove-if-not (lambda (m) (member (tt:mode-name m)
+  '(normal-mode canvas-mode focus-mode movement-mode macro-mode system-corner-mode object-corner-mode))) tt:*modes*))
+
+(defun update-world-input (world)
+  (let* ((summary (summarize-world world)) (previous (world-previous-summary world))
+         (old-mode (world-gesture-mode world))
+         (tt:*modes* (world-modes world)) (tt:*current-mode* (world-mode world)))
+    ;; Resolve release-aim before changing modes. Also supports lifting the edge
+    ;; modifiers while the primary hand remains down (the cat transition).
+    (when (and (eq old-mode :focus) previous
+               (or (< (tt:n-modifier summary) 2)
+                   (set-difference (mapcar #'first (tt:canvas-fingers previous))
+                                   (mapcar #'first (tt:canvas-fingers summary)))))
+      (focus-at-cursor world))
+    (tt:update-modes summary)
+    (setf (world-mode world) tt:*current-mode*)
+    (tt:run-mode-live summary)
+    ;; Once a capture participates in navigation, its release belongs to the
+    ;; shell even if the modifier hand lifts first. Zones themselves stay live.
+    (unless (member (world-input-mode world) '(:canvas :focus :movement :macro))
+      (unless (eq (world-gesture-mode world) :normal)
+        (setf (world-input-mode world) (world-gesture-mode world))))
+    (setf (world-previous-summary world) summary)
+    (when *halo-active* (position-halo *halo-active*))))
+
+(defmethod tt:handle-down :before ((session morphic-input-session) finger x y ts)
+  (declare (ignore finger x y ts))
+  (when (zerop (hash-table-count (tt:active-captures session)))
+    (setf (world-input-mode (session-world session)) :normal)))
+(defmethod tt:handle-down :after ((session morphic-input-session) finger x y ts)
+  (declare (ignore finger ts))
+  (let ((world (session-world session)))
+    (setf (world-chord-silence world) 0)
+    (update-world-input world)
+    (when (eq (world-gesture-mode world) :focus)
+      (multiple-value-bind (wx wy) (screen->world world x y)
+        (let ((hit (frontmost-at world wx wy)))
+          (when (typep hit 'handle-morph)
+            (let ((*world* world))
+              (pointer-down hit (make-instance 'pointer-event :position (vec wx wy))))
+            (setf (world-halo-drag world) hit)))))))
+(defmethod tt:handle-move :after ((session morphic-input-session) finger x y ts)
+  (declare (ignore finger ts))
+  (let ((world (session-world session)))
+    (update-world-input world)
+    (when (world-halo-drag world)
+      (let* ((handle (world-halo-drag world)) (target (halo-target (handle-halo handle))))
+        (multiple-value-bind (wx wy) (screen->world world x y)
+          (multiple-value-bind (lx ly) (if (owner target) (world-to-morph (owner target) wx wy) (values wx wy))
+            (%halo-drag (make-instance 'pointer-event :position (vec lx ly)))))))))
+(defmethod tt:handle-up :around ((session morphic-input-session) finger x y ts)
+  ;; Include the actual release position, even when down/up occur between ticks.
+  (tt:handle-move session finger x y ts)
+  (prog1 (call-next-method)
+    (update-world-input (session-world session))
+    (setf (world-halo-drag (session-world session)) nil *halo-drag-handle* nil)))
+
+(defun dispatch-context (world)
+  (case (world-input-mode world)
+    (:corner-system :morphic-system-corner) (:corner-object :morphic-object-corner)
+    (t (gesture-context (or (world-selected world) world)))))
+(defun call-with-world-grammar (world context function)
+  (unless (eq context (world-buffer-context world)) (setf (world-buffer world) nil))
+  (let ((tt:*buffer* (world-buffer world)) (*world* world)
+        (*selected* (world-selected world)) (*modulator* (world-modulator world)))
+    (unwind-protect (funcall function)
+      (setf (world-buffer world) tt:*buffer* (world-buffer-context world) context))))
+(defun dispatch-from-gestures (world tokens mod-state)
+  (setf (world-chord-silence world) 0 (world-modulator world) mod-state)
+  (when (member (world-input-mode world) '(:normal :corner-system :corner-object))
+    (let ((context (dispatch-context world)))
+      (call-with-world-grammar world context
+        (lambda () (tt:feed-gestures (remove :modifier tokens :key #'gesture-kind) context))))))
+(defun flush-dispatch (world)
+  (let ((context (world-buffer-context world)))
+    (when context (call-with-world-grammar world context (lambda () (tt:flush-buffer context))))))
+
+(tt:defcontext :morphic-system-corner)
+(tt:defcontext :morphic-object-corner)
+(tt:defrule system-listener :morphic-system-corner ((g :half-scratch :inner :circle)) (g)
+  (declare (ignore g)) (open-listener (or *selected* *world*)))
+(tt:defrule object-inspect :morphic-object-corner ((g :half-scratch :inner :circle)) (g)
+  (declare (ignore g)) (when *selected* (inspect-morph *selected*)))
+
+(defun cancel-world-input (world)
+  (clrhash (tt:active-captures (world-session world)))
+  (setf (tt:pending-strokes (world-session world)) nil
+        (world-modifier-held world) nil (world-input-mode world) :normal
+        (world-previous-summary world) nil (world-buffer world) nil
+        (world-halo-drag world) nil *halo-drag-handle* nil)
+  (tt:unschedule-emit (world-session world))
+  (update-world-input world))
+(defun resize-world (world width height)
+  (setf (rect-w (bounds world)) width (rect-h (bounds world)) height
+        (tt:session-width (world-session world)) width (tt:session-height (world-session world)) height)
+  (when (world-touchpad world)
+    (setf (tt::touchpad-window-w (world-touchpad world)) width
+          (tt::touchpad-window-h (world-touchpad world)) height)))
+
+(define-handler (world-morph tick) (dt)
+  (map-morphs (lambda (m) (step-morph m dt)) world-morph)
+  (when (world-touchpad world-morph) (tt:pump-touchpad (world-touchpad world-morph)))
+  (tt:maybe-emit (world-session world-morph) (us))
+  (update-world-input world-morph)
+  (incf (world-chord-silence world-morph) dt)
+  (when (and (world-buffer world-morph) (> (world-chord-silence world-morph) (world-chord-timeout world-morph)))
+    (flush-dispatch world-morph)))
+(defun mouse->session (world pos function)
+  (funcall function (world-session world) :mouse (tt:df (vx pos))
+                   (tt:df (- (rect-h (bounds world)) (vy pos))) (us)))
+(define-handler (world-morph mouse-press) (pos) (mouse->session world-morph pos #'tt:handle-down))
+(define-handler (world-morph mouse-move) (pos) (mouse->session world-morph pos #'tt:handle-move))
+(define-handler (world-morph mouse-release) (pos) (mouse->session world-morph pos #'tt:handle-up))
+(define-handler (world-morph mouse-scroll) (pos delta)
+  (let ((x (vx pos)) (y (- (rect-h (bounds world-morph)) (vy pos))))
+    (if (world-modifier-held world-morph)
+        (camera-zoom-to world-morph (if (> (vy delta) 0) 1.1 0.9) x y)
+        (when (world-selected world-morph)
+          (handle (world-selected world-morph) (make-instance 'scroll-event :position (vec x y) :delta delta))))))
+(define-handler (world-morph key-press) (key modifiers)
+  (let ((*world* world-morph) (*selected* (world-selected world-morph)))
+    (case key
+      ((:left-alt :right-alt :alt-left :alt-right)
+       (setf (world-modifier-held world-morph) t) (update-world-input world-morph))
+      (:f1 (open-listener (or *selected* *world*)))
+      (:f2 (when *selected* (inspect-morph *selected*)))
+      (:f3 (when *selected* (browse-methods *selected*)))
+      (t (when *selected* (handle *selected* (make-instance 'keyboard-event :key key :modifiers modifiers)))))))
+(define-handler (world-morph key-release) (key)
+  (when (member key '(:left-alt :right-alt :alt-left :alt-right))
+    (setf (world-modifier-held world-morph) nil) (update-world-input world-morph)))
+(define-handler (world-morph text-entered) ((string trial:text))
+  (let ((*world* world-morph) (*selected* (world-selected world-morph)))
+    (when *selected* (handle *selected* (make-instance 'text-input-event :string string)))))
+(define-handler (world-morph lose-focus) () (cancel-world-input world-morph))
+(define-handler (world-morph resize) (width height) (resize-world world-morph width height))

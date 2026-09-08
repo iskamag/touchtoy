@@ -38,7 +38,7 @@
            #:owner #:submorphs #:bounds #:morph-transform #:dirty-p #:mark-dirty #:clear-dirty
            #:add-submorph #:remove-submorph #:remove-from-owner
            #:frontmost-at #:map-morphs #:map-morphs-including-self
-           #:paint-on #:handle #:layout
+           #:paint-on #:handle #:layout #:step-morph
            #:pointer-enter #:pointer-leave #:pointer-down #:pointer-move #:pointer-up
            #:halo-for #:dismiss-halo
            #:inspect-morph)
@@ -64,6 +64,16 @@
            #:sdf-translate #:sdf-rotate #:sdf-scale
            #:sdf-morph #:field #:paint
            #:trace-ray #:smin #:smax)
+  (:export #:gesture-context #:world-session #:world-selected #:focus-morph
+           #:world-device #:world-modes #:camera-x #:camera-y #:camera-zoom
+           #:screen->world #:world->screen #:morph-to-world #:world-to-morph
+           #:open-listener #:listener-editor #:listener-receiver #:code-receiver
+           #:code-package #:code-bindings #:select-code #:evaluate-code #:code-evaluations
+           #:evaluation #:evaluation-values #:evaluation-condition #:evaluation-output
+           #:evaluation-receiver #:evaluation-source #:*receiver* #:*value*
+           #:inspector-target #:slot-editor-value #:object-fields #:object-field-count
+           #:browse-methods #:method-browser-morph #:browser-editor #:accept-method
+           #:keyboard-event #:event-key #:text-input-event #:activation-event)
   ;; --- host ---
   (:export #:launch #:launch-mouse)
   ;; --- listener / workspace ---

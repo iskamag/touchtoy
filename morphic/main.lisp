@@ -24,14 +24,15 @@
   (repair-event-pools)
   ;; 2D pixel-space camera (origin bottom-left, 1 unit = 1 px).
   (enter (make-instance 'trial:2d-camera) scene)
-  (enter (make-instance 'trial:render-pass) scene)
+  (enter (make-instance 'morphic-render-pass) scene)
   ;; the river background — entered first so it draws before morphs and
   ;; they composite over it via alpha.
   (enter (make-instance 'river) scene)
-  ;; the world (an empty shell for cut-2) + a couple of glass placeholder
-  ;; panels so it reads as a shell, not a blank.
+  ;; Two ordinary shapes provide initial objects to explore.
   (let* ((world (make-instance 'world-morph :try-touchpad (main-try-touchpad main)
-                                      :touchpad-grab (main-touchpad-grab main) :bounds (make-rect 0 0 960 600)))
+                                      :touchpad-grab (main-touchpad-grab main)
+                                      :bounds (make-rect 0 0 (trial:width (trial:context main))
+                                                             (trial:height (trial:context main)))))
          (panel1 (make-instance 'rectangle-morph
                                 :bounds (make-rect 120 140 260 180)
                                 :fill (vec 0.6 0.8 0.9 0.10)
@@ -41,32 +42,16 @@
                                 :fill (vec 0.5 0.75 0.85 0.10)
                                 :corner-radius 0.5))
          (label (make-instance 'text-morph
-                               :text "touchtoy-morphic — cut 2 shell"
-                               :bounds (make-rect 60 30 420 24)
-                               :foreground (vec 0.92 0.96 0.97 1.0)))
-         ;; code-morphs: dot one to evaluate its form against the live world.
-         (code1 (make-instance 'code-morph
-                               :text "(setf (trial:color (first (submorphs *world*))) (vec 0.9 0.4 0.4 0.3))"
-                               :bounds (make-rect 60 420 560 22)))
-         (code2 (make-instance 'code-morph
-                               :text "(length (submorphs *world*))"
-                               :bounds (make-rect 60 450 560 22)))
-         (code3 (make-instance 'code-morph
-                               :text "(list :modulator *modulator*)"
-                               :bounds (make-rect 60 480 560 22))))
+                   :text "touchtoy - a live morphic world"
+                   :bounds (make-rect 150 30 550 24))))
     (enter world scene)
     (add-submorph world panel1)
     (add-submorph world panel2)
     (add-submorph world label)
-    (add-submorph world code1)
-    (add-submorph world code2)
-    (add-submorph world code3)
     (setf (main-world main) world)
     (setf *world* world)
-    ;; Don't create the transcript panel at startup — its bounds cover the
-    ;; code-morphs and intercept all clicks on them.  Print to REPL only.
     (format t "~&touchtoy-morphic cut-2 shell ready.~%")
-    (format t "~&dot a green code-morph (bottom) to eval it; line-drag to move; held-finger + dot for a halo.~%"))
+    (format t "~&Alt + release aims focus. F1: source on focus; F2: inspect; F3: methods.~%"))
   scene)
 
 (defun launch (&rest args)

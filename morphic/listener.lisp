@@ -1,106 +1,249 @@
 (in-package #:touchtoy-morphic)
 
-;;; ============================================================
-;;; Listener + transcript — the Smalltalk Workspace, as morphs.
-;;;
-;;; Collapsed from three near-identical eval harnesses (eval-in-world,
-;;; eval-listener, eval-code-morph) into one EVAL-FORMS helper. The
-;;; three entry points are thin wrappers.
-;;; ============================================================
+;;; A listener is an object-bound source surface. Source stays in the world;
+;;; evaluation records retain actual values and conditions for further inspection.
+(defvar *receiver* nil)
+(defvar *value* nil)
+(defvar *modulator* nil)
+(defvar *transcript* nil)
+(defvar *transcript-lines* nil)
 
-(defvar *transcript* nil
-  "The active transcript text-morph panel, if any.")
-(defvar *transcript-lines* nil
-  "The transcript's line history (newest first), rendered into *TRANSCRIPT*.")
+(defclass evaluation ()
+  ((source :initarg :source :reader evaluation-source)
+   (receiver :initarg :receiver :reader evaluation-receiver)
+   (values :initform nil :accessor evaluation-values)
+   (output :initform "" :accessor evaluation-output)
+   (condition :initform nil :accessor evaluation-condition)))
 
-(defun transcript-add (string &key (fill (vec 0.85 0.85 0.85 1.0)))
-  "Append STRING as a new line to the transcript panel (and the REPL echo).
-  Creates the panel in the world on first use."
-  (declare (ignore fill))
-  (push string *transcript-lines*)
-  (setf *transcript-lines*
-        (subseq *transcript-lines*
-                0 (min (length *transcript-lines*) 50)))
-  (let ((dump (apply #'concatenate 'string
-                     (mapcar (lambda (l) (format nil "~a~%" l))
-                             (reverse *transcript-lines*)))))
-    (format t "~&~a" string) (terpri)
-    (cond ((null *world*))
-          ((and *transcript* (trial:container *transcript*))
-           (setf (trial:text *transcript*) dump))
-          (t
-            (setf *transcript*
-                  (make-instance 'text-morph :text dump
-                                 :bounds (make-rect 500 20 440 120)
-                                 :foreground (vec 0.85 0.85 0.85 1)))
-            (add-submorph *world* *transcript*)))))
+(defclass code-morph (morph)
+  ((source :initarg :text :initform "" :accessor text)
+   (receiver :initarg :receiver :initform nil :accessor code-receiver)
+   (package :initarg :package :initform (find-package :touchtoy-morphic) :accessor code-package)
+   (bindings :initarg :bindings :initform nil :accessor code-bindings)
+   (point :initform 0 :accessor code-point)
+   (mark :initform nil :accessor code-mark)
+   (top-line :initform 0 :accessor code-top-line)
+   (left-column :initform 0 :accessor code-left-column)
+   (display :accessor code-display)
+   (caret :accessor code-caret)
+   (highlights :initform nil :accessor code-highlights)
+   (evaluations :initform nil :accessor code-evaluations)
+   (on-accept :initarg :on-accept :initform nil :accessor code-on-accept)
+   (on-evaluate :initarg :on-evaluate :initform nil :accessor code-on-evaluate))
+  (:default-initargs :bounds (make-rect 0 0 530 140))
+  (:documentation "Editable multiline source with a receiver, package and local bindings."))
 
-(defun eval-forms (forms &key (prefix "morph>") (print-name nil)
-                          (line-fill (vec 0.6 0.8 0.6 1.0))
-                          (result-fill (vec 0.7 0.7 0.95 1.0))
-                          (error-fill (vec 0.95 0.4 0.4 1.0))
-                          extra-specials)
-  "Evaluate FORMS in the morphic package with *WORLD* and *SELECTED* bound.
-   EXTRA-SPECIALS is an alist of (VAR VALUE) to bind additionally (e.g.
-   (*modulator* ...)). Each form is printed with PREFIX, results with
-   RESULT-FILL, errors with ERROR-FILL."
-  (let ((pkg (find-package :touchtoy-morphic)))
-    (dolist (form forms)
-      (let ((form-string (format nil "~a" form)))
-        (when print-name
-          (transcript-add (format nil "~a ~a" prefix form-string)
-                          :fill line-fill))
-        (handler-case
-            (let* ((*package* pkg)
-                   (*world* (when (boundp '*world*) *world*))
-                   (*selected* (when (boundp '*selected*) *selected*))
-                   (expr (read-from-string form-string)))
-              ;; bind extra specials
-              (loop for (var val) in extra-specials
-                    do (set var val))
-              (multiple-value-bind (vals err)
-                  (ignore-errors (multiple-value-list (eval expr)))
-                (cond
-                  (err (transcript-add (format nil "  !! ~a" err)
-                                       :fill error-fill))
-                  (vals (transcript-add (format nil "  => ~{~a~^, ~}" vals)
-                                        :fill result-fill))
-                  (t (transcript-add "  => (no values)")))))
-          (error (c)
-            (transcript-add (format nil "  !! ~a" c)
-                            :fill error-fill)))))))
+(defmethod trial:text ((code code-morph)) (text code))
+(defmethod (setf trial:text) (value (code code-morph)) (setf (text code) value))
 
-(defun eval-in-world (&rest forms)
-  "Evaluate FORMS from the REPL with *WORLD* and *SELECTED* bound."
-  (eval-forms forms :print-name t))
+(defun source-lines (string)
+  (loop for start = 0 then (1+ end)
+        for end = (position #\Newline string :start start)
+        collect (subseq string start end) while end))
+(defun line-starts (string)
+  (cons 0 (loop for c across string for i from 0 when (char= c #\Newline) collect (1+ i))))
+(defun source-location (code &optional (point (code-point code)))
+  (let* ((starts (line-starts (text code)))
+         (line (1- (count-if (lambda (start) (<= start point)) starts))))
+    (values line (- point (nth line starts)))))
 
-(defun eval-code-morph (code)
-  "Evaluate CODE-MORPH's text with *MODULATOR* also bound."
-  (eval-forms (list (read-from-string (trial:text code)))
-              :prefix "eval>"
-              :print-name t
-              :line-fill (vec 0.6 0.85 0.7 1.0)
-              :result-fill (vec 0.75 0.8 0.95 1.0)
-              :extra-specials (list (list '*modulator*
-                                          (when (boundp '*modulator*)
-                                            *modulator*)))))
+(defun refresh-code (code)
+  (when (slot-boundp code 'display)
+    (setf (code-point code) (clamp (code-point code) 0 (length (text code))))
+    (when (code-mark code)
+      (setf (code-mark code) (clamp (code-mark code) 0 (length (text code)))))
+    (multiple-value-bind (line col) (source-location code)
+      (let* ((rows (max 1 (floor (rect-h (bounds code)) 17)))
+             (cols (max 1 (floor (rect-w (bounds code)) 9)))
+             (lines (source-lines (text code))))
+        (setf (code-top-line code) (clamp (code-top-line code) (max 0 (- line rows -1)) line)
+              (code-left-column code) (clamp (code-left-column code) (max 0 (- col cols -1)) col))
+        (let ((visible (subseq lines (code-top-line code) (min (length lines) (+ rows (code-top-line code))))))
+          (setf (text (code-display code))
+                (format nil "~{~a~^~%~}"
+                  (mapcar (lambda (s) (subseq s (min (length s) (code-left-column code))
+                                            (min (length s) (+ cols (code-left-column code))))) visible))))
+        (setf (bounds (code-caret code))
+              (make-rect (* 9 (- col (code-left-column code)))
+                         (* 17 (- line (code-top-line code))) 1 17))
+        (dolist (m (code-highlights code)) (remove-from-owner m))
+        (setf (code-highlights code) nil)
+        (when (code-mark code)
+          (let ((lo (min (code-mark code) (code-point code)))
+                (hi (max (code-mark code) (code-point code)))
+                (starts (line-starts (text code))))
+            (loop for row from (code-top-line code) below (min (length lines) (+ rows (code-top-line code)))
+                  for start = (+ (nth row starts) (code-left-column code))
+                  for end = (min (+ start cols) (+ (nth row starts) (length (nth row lines))))
+                  for a = (max lo start) for b = (min hi end)
+                  when (< a b) do
+                    (let ((m (make-instance 'gl-background-morph :fill (vec 0.3 0.7 0.85 0.25)
+                               :bounds (make-rect (* 9 (- a start)) (* 17 (- row (code-top-line code)))
+                                                  (* 9 (- b a)) 17))))
+                      (push m (code-highlights code)) (add-submorph code m))))))))
+  code)
 
-;;; --- Morph/class definitions (kept for cut 2) --------------
+(defmethod initialize-instance :after ((code code-morph) &key)
+  (setf (code-display code) (make-instance 'text-morph :text "" :bounds (make-rect 0 0 530 140))
+        (code-caret code) (make-instance 'gl-background-morph :fill (vec 0.5 0.9 0.8 0.8)))
+  (add-submorph code (code-display code))
+  (add-submorph code (code-caret code))
+  (refresh-code code))
+(defmethod (setf text) :after (value (code code-morph))
+  (declare (ignore value)) (refresh-code code))
+
+(defun select-code (code start end)
+  (setf (code-mark code) start (code-point code) end)
+  (refresh-code code))
+(defun replace-code-selection (code string)
+  (let* ((point (code-point code)) (mark (or (code-mark code) point))
+         (lo (min point mark)) (hi (max point mark)))
+    (setf (text code) (concatenate 'string (subseq (text code) 0 lo) string (subseq (text code) hi))
+          (code-point code) (+ lo (length string)) (code-mark code) nil)
+    (refresh-code code)))
+(defun selected-code (code)
+  "Selection, or the current line when there is no selection (Pharo do-it convention)."
+  (let* ((source (text code)) (point (code-point code)) (mark (code-mark code)))
+    (if (and mark (/= mark point))
+        (subseq source (min mark point) (max mark point))
+        (subseq source (1+ (or (position #\Newline source :end point :from-end t) -1))
+                      (position #\Newline source :start point)))))
+
+(defmethod handle ((code code-morph) (event activation-event))
+  (let ((pos (pointer-event-position event)))
+    (multiple-value-bind (x y) (world-to-morph code (vx pos) (vy pos))
+      (let* ((lines (source-lines (text code)))
+             (line (clamp (+ (code-top-line code) (floor y 17)) 0 (1- (length lines)))))
+        (setf (code-point code) (+ (nth line (line-starts (text code)))
+                                   (clamp (+ (code-left-column code) (round x 9)) 0 (length (nth line lines))))
+              (code-mark code) nil))))
+  (when (find-world code) (focus-morph (find-world code) code))
+  (refresh-code code))
+(defmethod handle ((code code-morph) (event text-input-event))
+  (replace-code-selection code (input-string event)))
+(defmethod handle ((code code-morph) (event keyboard-event))
+  (let* ((key (event-key event)) (mods (modifiers event))
+         (control (intersection mods '(:control :ctrl :super)))
+         (shift (member :shift mods)) (point (code-point code)))
+    (cond
+      (control
+       (case key
+         (:a (select-code code 0 (length (text code))))
+         (:d (evaluate-code code))
+         (:p (evaluate-code code :action :print))
+         (:i (evaluate-code code :action :inspect))
+         (:s (when (code-on-accept code) (funcall (code-on-accept code))))))
+      ((member key '(:left :right :up :down :home :end))
+       (when (and shift (null (code-mark code))) (setf (code-mark code) point))
+       (unless shift (setf (code-mark code) nil))
+       (multiple-value-bind (line col) (source-location code)
+         (let ((lines (source-lines (text code))) (starts (line-starts (text code))))
+           (setf (code-point code)
+                 (case key
+                   (:left (max 0 (1- point))) (:right (min (length (text code)) (1+ point)))
+                   (:home (nth line starts)) (:end (+ (nth line starts) (length (nth line lines))))
+                   (t (let ((row (clamp (+ line (if (eq key :up) -1 1)) 0 (1- (length lines)))))
+                        (+ (nth row starts) (min col (length (nth row lines))))))))))
+       (refresh-code code))
+      ((member key '(:enter :return)) (replace-code-selection code (string #\Newline)))
+      ((eq key :tab) (replace-code-selection code "  "))
+      ((member key '(:backspace :delete))
+       (unless (and (code-mark code) (/= point (code-mark code)))
+         (setf (code-mark code) (if (eq key :backspace) (max 0 (1- point)) (min (length (text code)) (1+ point)))))
+       (replace-code-selection code "")))))
+
+(defun evaluate-code (code &key (action :do) (source (selected-code code)) (evaluator #'eval))
+  (let* ((record (make-instance 'evaluation :source source :receiver (code-receiver code)))
+         (output (make-string-output-stream))
+         (*package* (find-package (code-package code)))
+         (*receiver* (code-receiver code))
+         (*world* (or (find-world code) *world*)))
+    (handler-case
+        (let ((*standard-output* output) (*error-output* output) (*trace-output* output))
+          (progv (mapcar #'car (code-bindings code)) (mapcar #'cadr (code-bindings code))
+            (with-input-from-string (stream source)
+              (let ((eof (gensym)))
+                (loop for form = (read stream nil eof) until (eq form eof)
+                      do (setf (evaluation-values record) (multiple-value-list (funcall evaluator form))))))))
+      (error (condition) (setf (evaluation-condition record) condition)))
+    (setf (evaluation-output record) (get-output-stream-string output))
+    (push record (code-evaluations code))
+    (when (code-on-evaluate code) (funcall (code-on-evaluate code) record))
+    (case action
+      (:inspect
+       (inspect-morph (or (evaluation-condition record) (first (evaluation-values record)))))
+      (:print
+       (unless (evaluation-condition record)
+         (let ((printed (format nil " ~{~a~^ ~}" (mapcar #'object-summary (evaluation-values record)))))
+           (setf (code-mark code) nil)
+           (let ((start (code-point code)))
+             (replace-code-selection code printed)
+             (select-code code start (code-point code)))))))
+    (when (typep *receiver* 'morph-mixin) (mark-dirty *receiver*))
+    record))
+
+(defun eval-code-morph (code) (evaluate-code code))
+(defun eval-forms (forms &key extra-specials &allow-other-keys)
+  "Evaluate supplied forms directly, preserving symbols and literal objects."
+  (progv (mapcar #'car extra-specials) (mapcar #'cadr extra-specials)
+    (loop for form in forms collect (multiple-value-list (eval form)))))
+(defun eval-in-world (&rest forms) (eval-forms forms))
+
+(define-shader-entity listener-morph (tool-morph)
+  ((receiver :initarg :receiver :initform nil :accessor listener-receiver)
+   (editor :accessor listener-editor)
+   (result-panel :accessor listener-result-panel))
+  (:default-initargs :bounds (make-rect 0 0 570 310)))
+
+(defclass result-morph (row-layout)
+  ((object :initarg :object :reader result-object)))
+(defmethod handle ((m result-morph) (event activation-event))
+  (inspect-morph (result-object m)))
+
+(defun display-evaluation (listener record)
+  (let ((panel (listener-result-panel listener)))
+    (dolist (m (copy-list (submorphs panel))) (remove-submorph panel m))
+    (let ((objects (if (evaluation-condition record) (list (evaluation-condition record))
+                       (evaluation-values record))))
+      (add-submorph panel (tool-label (if (evaluation-condition record) "Condition (tap to inspect)"
+                                         "Values (tap to inspect)") 0 0 520))
+      (loop for value in objects for i below 3 do
+        (let ((row (make-instance 'result-morph :object value :bounds (make-rect 0 (+ 22 (* i 22)) 530 22))))
+          (add-submorph row (tool-label (object-summary value 70) 0 0 520))
+          (add-submorph panel row)))
+      (when (plusp (length (evaluation-output record)))
+        (add-submorph panel (tool-label (object-summary (evaluation-output record) 70) 0 90 520))))))
+
+(defmethod initialize-instance :after ((listener listener-morph) &key (text "*receiver*"))
+  (add-submorph listener (tool-label (format nil "Source on ~a" (object-summary (listener-receiver listener) 58)) 12 8 535))
+  (let ((code (make-instance 'code-morph :text text :receiver (listener-receiver listener)
+                            :bounds (make-rect 12 67 540 119)
+                            :on-evaluate (lambda (record) (display-evaluation listener record)))))
+    (setf (listener-editor listener) code
+          (listener-result-panel listener) (make-instance 'morph :bounds (make-rect 12 197 540 110)))
+    (tool-command listener "Do it" 12 34 70 (lambda () (evaluate-code code)))
+    (tool-command listener "Print it" 88 34 85 (lambda () (evaluate-code code :action :print)))
+    (tool-command listener "Inspect it" 179 34 100 (lambda () (evaluate-code code :action :inspect)))
+    (tool-command listener "Receiver" 285 34 90 (lambda () (inspect-morph (code-receiver code))))
+    (tool-command listener "Record" 381 34 96
+      (lambda () (when (code-evaluations code) (inspect-morph (first (code-evaluations code))))))
+    (tool-command listener "Close" 483 34 70 (lambda () (close-tool listener)))
+    (add-submorph listener code)
+    (add-submorph listener (listener-result-panel listener))))
+(defmethod handle ((listener listener-morph) (event keyboard-event))
+  (handle (listener-editor listener) event))
+(defmethod handle ((listener listener-morph) (event text-input-event))
+  (handle (listener-editor listener) event))
+
+(defun open-listener (&optional (receiver (or *selected* *world*)))
+  (open-tool (make-instance 'listener-morph :receiver receiver)))
 
 (defclass transcript-morph (column-layout)
   ((lines :accessor transcript-lines :initform nil)
-   (max-lines :initarg :max-lines :initform 50 :accessor max-lines))
-  (:default-initargs :bounds (make-rect 0 0 400 200)
-                     :fill (vec 0.08 0.08 0.1 0.9)))
-
-(defclass listener-morph (background-morph)
-  ((input :initarg :input :initform "" :accessor listener-input)
-   (prompt :initarg :prompt :initform "morph> " :accessor listener-prompt))
-  (:default-initargs :bounds (make-rect 0 0 400 24)
-                     :fill (vec 0.12 0.12 0.14 0.95)))
-
-(define-shader-entity code-morph (text-morph)
-  ()
-  (:default-initargs :foreground (vec 0.75 0.95 0.8 1.0))
-  (:documentation "A text-morph whose TEXT is a Lisp form. Dotting it
-  evaluates the form in the morphic package; result goes to transcript."))
+   (max-lines :initarg :max-lines :initform 50 :accessor max-lines)))
+(defun transcript-add (string &key fill)
+  (declare (ignore fill))
+  (push string *transcript-lines*)
+  (setf *transcript-lines* (subseq *transcript-lines* 0 (min 50 (length *transcript-lines*))))
+  (when *transcript* (setf (text *transcript*) (format nil "~{~a~^~%~}" (reverse *transcript-lines*))))
+  string)

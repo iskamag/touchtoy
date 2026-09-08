@@ -1,104 +1,163 @@
 (in-package #:touchtoy-morphic)
 
-;;; ============================================================
-;;; Inspector — built from morphs, using the MOP to introspect a
-;;; target object's slots. The inspector IS a column-layout of slot-
-;;; editors; each slot-editor IS a row-layout of a label text-morph
-;;; and a value editor. No second toolkit: the inspector is the
-;;; framework applied to itself, so you can alt-click the inspector
-;;; to inspect the inspector.
-;;; ============================================================
+;;; Fields are lenses into existing objects. Labels never replace references.
+(defstruct object-field name reader writer)
+(defparameter +unbound-slot+ (make-symbol "UNBOUND"))
+(defgeneric object-field-count (object))
+(defmethod object-field-count ((object t)) 0)
+(defmethod object-field-count ((object standard-object)) (length (c2mop:class-slots (class-of object))))
+(defmethod object-field-count ((object structure-object)) (length (c2mop:class-slots (class-of object))))
+(defmethod object-field-count ((object condition)) (length (c2mop:class-slots (class-of object))))
+(defmethod object-field-count ((object cons)) 2)
+(defmethod object-field-count ((object array)) (array-total-size object))
+(defmethod object-field-count ((object hash-table)) (hash-table-count object))
+(defgeneric object-fields (object &key start limit)
+  (:documentation "A bounded page of fields with live readers and optional writers."))
+(defmethod object-fields ((object t) &key (start 0) (limit 64)) (declare (ignore start limit)) nil)
+(defun instance-fields (object start limit)
+  (let ((slots (c2mop:class-slots (class-of object))))
+    (loop for slot in (subseq slots (min start (length slots)) (min (length slots) (+ start limit)))
+          for name = (c2mop:slot-definition-name slot)
+          collect (let ((name name))
+                    (make-object-field :name name
+                      :reader (lambda () (if (slot-boundp object name) (slot-value object name) +unbound-slot+))
+                      :writer (lambda (value) (setf (slot-value object name) value)))))))
+(defmethod object-fields ((object standard-object) &key (start 0) (limit 64)) (instance-fields object start limit))
+(defmethod object-fields ((object structure-object) &key (start 0) (limit 64)) (instance-fields object start limit))
+(defmethod object-fields ((object condition) &key (start 0) (limit 64)) (instance-fields object start limit))
+(defmethod object-fields ((object cons) &key (start 0) (limit 64))
+  (subseq
+    (list (make-object-field :name :car :reader (lambda () (car object)) :writer (lambda (v) (setf (car object) v)))
+          (make-object-field :name :cdr :reader (lambda () (cdr object)) :writer (lambda (v) (setf (cdr object) v))))
+    (min start 2) (min 2 (+ start limit))))
+(defmethod object-fields ((object array) &key (start 0) (limit 64))
+  (loop for i from start below (min (array-total-size object) (+ start limit)) collect
+    (let ((i i)) (make-object-field :name i :reader (lambda () (row-major-aref object i))
+                                  :writer (lambda (v) (setf (row-major-aref object i) v))))))
+(defmethod object-fields ((object hash-table) &key (start 0) (limit 64))
+  (loop for key being the hash-keys of object for i from 0
+        while (< i (+ start limit)) when (>= i start) collect
+    (let ((key key)) (make-object-field :name key
+      :reader (lambda () (gethash key object)) :writer (lambda (v) (setf (gethash key object) v))))))
 
 (defclass slot-editor-morph (row-layout)
   ((target :initarg :target :accessor slot-editor-target)
    (slot-name :initarg :slot-name :accessor slot-editor-slot-name)
+   (field :initarg :field :accessor slot-editor-field)
    (value-morph :accessor slot-editor-value-morph))
-  (:default-initargs :bounds (make-rect 0 0 200 20))
-  (:documentation "Edits one slot of TARGET. Left: the slot name (a text-morph);
-  right: the value (a text-morph you can edit; cut 1 = display + REPL-edit)."))
+  (:default-initargs :bounds (make-rect 0 0 540 22)))
+(defun slot-editor-value (editor) (funcall (object-field-reader (slot-editor-field editor))))
+(defun (setf slot-editor-value) (value editor)
+  (funcall (or (object-field-writer (slot-editor-field editor)) (error "This field is read-only.")) value)
+  (when (typep (slot-editor-target editor) 'morph-mixin) (mark-dirty (slot-editor-target editor)))
+  (setf (text (slot-editor-value-morph editor)) (object-summary value 46))
+  value)
 
-(defclass inspector-morph (column-layout)
-  ((target :initarg :target :accessor inspector-target))
-  (:default-initargs :bounds (make-rect 0 0 220 200)
-                     :fill (vec 0.1 0.1 0.12 0.95))
-  (:documentation "A column-layout of slot-editor-morphs for TARGET's slots.
-  Edits write back via (setf slot-value). Built entirely from morphs."))
+(define-shader-entity inspector-morph (tool-morph)
+  ((target :initarg :target :accessor inspector-target)
+   (page :initform 0 :accessor inspector-page)
+   (history :initform nil :accessor inspector-history)
+   (selected-field :initform nil :accessor inspector-selected-field)
+   (editor :accessor inspector-editor)
+   (status :accessor inspector-status)
+   (title :accessor inspector-title)
+   (refresh-elapsed :initform 0 :accessor inspector-refresh-elapsed)
+   (rows :initform nil :accessor inspector-rows))
+  (:default-initargs :bounds (make-rect 0 0 570 460)))
 
-(defvar *inspector-panel* nil
-  "The current on-screen inspector text-morph, if any. A single text-morph
-  for cut 1; the rich multi-morph column-layout panel is cut 2.")
+(defun inspector-navigate (inspector target &optional back)
+  (unless back (push (inspector-target inspector) (inspector-history inspector)))
+  (setf (inspector-target inspector) target (inspector-page inspector) 0
+        (inspector-selected-field inspector) nil)
+  (when (slot-boundp inspector 'editor)
+    (setf (code-receiver (inspector-editor inspector)) target))
+  (build-inspector inspector))
 
-(defun inspect-morph (morph)
-  "Open an inspector on MORPH. CUT 1: renders as a single text-morph panel
-  (top-right of the world) listing the target's class + bound slots, added
-  to the world so it's visible. The rich column-layout version
-  (INSPECTOR-MORPH + slot-editors) is built by BUILD-INSPECTOR but isn't
-  wired into the GL render path yet (cut 2: needs layout morphs to render).
-  Also prints the dump to *TERMINAL* / the REPL for live use."
-  (setf *selected* morph)
-  (let ((lines (list (format nil "~a" (class-name (class-of morph))))))
-    (dolist (sd (c2mop:class-slots (class-of morph)))
-      (let ((name (c2mop:slot-definition-name sd)))
-        (when (slot-exists-p morph name)
-          (push (format nil "  ~a = ~a" name
-                        (if (slot-boundp morph name)
-                            (slot-value morph name)
-                            "<<unbound>>"))
-                lines))))
-    (let ((dump (apply #'concatenate 'string
-                       (mapcar (lambda (l) (format nil "~a~%" l))
-                               (nreverse lines)))))
-      ;; REPL echo for live use
-      (format t "~&=== inspector ===~%~a" dump)
-      ;; visible panel: a text-morph in the world, top-right
-      (when *world*
-        (cond (*inspector-panel*
-               (setf (trial:text *inspector-panel*) dump))
-              (t
-               (setf *inspector-panel*
-                     (make-instance 'text-morph :text dump
-                                    :bounds (make-rect 600 20 340 260)
-                                    :foreground (vec 0.9 0.9 0.7 1)))
-               (add-submorph *world* *inspector-panel*)))))
-    morph))
+(defun select-inspector-field (inspector row)
+  (setf (inspector-selected-field inspector) row)
+  (setf (text (inspector-status inspector))
+        (format nil "Selected ~a. Follow its object, or Edit its value." (object-summary (slot-editor-slot-name row) 35))))
+(defmethod handle ((row slot-editor-morph) (event activation-event))
+  (select-inspector-field (owner row) row))
+
+(defun inspector-edit-field (inspector)
+  (let ((row (inspector-selected-field inspector)))
+    (when row
+      (let ((value (slot-editor-value row)) (code (inspector-editor inspector)))
+        (setf (code-bindings code) (list (list '*value* value))
+              (text code) (if (eq value +unbound-slot+) "nil" "*value*"))
+        (select-code code 0 (length (text code)))
+        (when (find-world inspector) (focus-morph (find-world inspector) code))
+        (setf (text (inspector-status inspector)) "Edit expression; Store writes its result to the selected field.")))))
+(defun inspector-store-field (inspector)
+  (let ((row (inspector-selected-field inspector)))
+    (when row
+      (let ((record (evaluate-code (inspector-editor inspector) :source (text (inspector-editor inspector)))))
+        (unless (evaluation-condition record)
+          (handler-case
+              (progn (setf (slot-editor-value row) (first (evaluation-values record)))
+                     (setf (text (inspector-status inspector)) "Stored in the live object."))
+            (error (c) (setf (text (inspector-status inspector)) (object-summary c 70)))))))))
 
 (defun build-inspector (inspector)
-  "Populate INSPECTOR with a slot-editor-morph per bound slot of its target."
-  (let ((target (inspector-target inspector)))
-    (dolist (child (copy-list (submorphs inspector)))
-      (remove-submorph inspector child))
-    ;; a header
-    (let ((header (make-instance 'text-morph
-                                 :text (format nil "~a" (class-name (class-of target)))
-                                 :bounds (make-rect 0 0 200 20))))
-      (add-submorph inspector header))
-    ;; one editor per slot
-    (dolist (sd (c2mop:class-slots (class-of target)))
-      (let ((name (c2mop:slot-definition-name sd)))
-        (when (slot-exists-p target name)
-          (let ((editor (make-instance 'slot-editor-morph
-                                       :target target :slot-name name
-                                       :bounds (make-rect 0 0 200 18))))
-            (setf (slot-editor-value-morph editor)
-                  (make-instance 'text-morph
-                                 :text (if (slot-boundp target name)
-                                           (format nil "~a" (slot-value target name))
-                                           "<<unbound>>")
-                                 :bounds (make-rect 0 0 120 18)))
-            (add-submorph editor
-                                        (make-instance 'text-morph
-                                                       :text (string-downcase (string name))
-                                                       :bounds (make-rect 0 0 70 18)))
-            (add-submorph editor (slot-editor-value-morph editor))
-            (add-submorph inspector editor)))))
-    (layout inspector (bounds inspector))
+  "Rebuild field rows explicitly; keep the source editor and its evaluations."
+  (let* ((target (inspector-target inspector)) (count (object-field-count target))
+         (page (clamp (inspector-page inspector) 0 (max 0 (floor (1- count) 8))))
+         (fields (object-fields target :start (* page 8) :limit 8)))
+    (setf (inspector-page inspector) page (inspector-selected-field inspector) nil)
+    (dolist (child (copy-list (submorphs inspector))) (remove-submorph inspector child))
+    (setf (inspector-rows inspector) nil)
+    (setf (inspector-title inspector) (tool-label (format nil "Inspect ~a" (object-summary target 63)) 12 8 540))
+    (add-submorph inspector (inspector-title inspector))
+    (tool-command inspector "Back" 12 34 55
+      (lambda () (when (inspector-history inspector) (inspector-navigate inspector (pop (inspector-history inspector)) t))))
+    (tool-command inspector "Follow" 73 34 70
+      (lambda () (when (inspector-selected-field inspector)
+                   (inspector-navigate inspector (slot-editor-value (inspector-selected-field inspector))))))
+    (tool-command inspector "Edit" 149 34 55 (lambda () (inspector-edit-field inspector)))
+    (tool-command inspector "Methods" 210 34 85 (lambda () (browse-methods (inspector-target inspector))))
+    (tool-command inspector "Refresh" 301 34 85 (lambda () (build-inspector inspector)))
+    (tool-command inspector "<" 392 34 35 (lambda () (decf (inspector-page inspector)) (build-inspector inspector)))
+    (tool-command inspector ">" 433 34 35 (lambda () (incf (inspector-page inspector)) (build-inspector inspector)))
+    (tool-command inspector "Close" 474 34 80 (lambda () (close-tool inspector)))
+    (loop for field in fields
+          for i from 0 do
+      (let ((row (make-instance 'slot-editor-morph :target target :slot-name (object-field-name field)
+                  :field field :bounds (make-rect 12 (+ 66 (* i 23)) 540 22))))
+        (add-submorph row (tool-label (object-summary (object-field-name field) 23) 0 0 190))
+        (setf (slot-editor-value-morph row) (tool-label (object-summary (slot-editor-value row) 43) 196 0 340))
+        (add-submorph row (slot-editor-value-morph row))
+        (push row (inspector-rows inspector))
+        (add-submorph inspector row)))
+    (unless (slot-boundp inspector 'editor)
+      (setf (inspector-editor inspector)
+            (make-instance 'code-morph :text "*receiver*" :receiver target :bounds (make-rect 12 310 540 119)
+              :on-evaluate (lambda (record)
+                (setf (text (inspector-status inspector))
+                      (object-summary (or (evaluation-condition record) (evaluation-values record)) 70)))))
+      (setf (inspector-status inspector) (tool-label "Select a field. Source below runs with *receiver* bound to this object." 12 438 540)))
+    (tool-command inspector "Do it" 12 274 70 (lambda () (evaluate-code (inspector-editor inspector))))
+    (tool-command inspector "Inspect it" 88 274 100 (lambda () (evaluate-code (inspector-editor inspector) :action :inspect)))
+    (tool-command inspector "Store" 194 274 70 (lambda () (inspector-store-field inspector)))
+    (add-submorph inspector (tool-label (format nil "Fields ~d-~d / ~d" (min count (1+ (* page 8)))
+                                              (min count (* (1+ page) 8)) count) 300 278 240))
+    (add-submorph inspector (inspector-editor inspector))
+    (add-submorph inspector (inspector-status inspector))
     inspector))
 
-(defun (setf slot-editor-value) (new-value editor)
-  "Write NEW-VALUE back to the editor's target slot and refresh."
-  (setf (slot-value (slot-editor-target editor) (slot-editor-slot-name editor))
-        new-value)
-  (build-inspector (loop for o = editor then (owner o)
-                         when (typep o 'inspector-morph) return o
-                         while (owner o)))
-  new-value)
+(defmethod handle ((inspector inspector-morph) (event keyboard-event)) (handle (inspector-editor inspector) event))
+(defmethod handle ((inspector inspector-morph) (event text-input-event)) (handle (inspector-editor inspector) event))
+(defun inspect-morph (object)
+  (open-tool (build-inspector (make-instance 'inspector-morph :target object))))
+
+(defmethod step-morph ((inspector inspector-morph) dt)
+  (incf (inspector-refresh-elapsed inspector) dt)
+  (when (>= (inspector-refresh-elapsed inspector) 0.25)
+    (setf (inspector-refresh-elapsed inspector) 0)
+    (when (slot-boundp inspector 'title)
+      (setf (text (inspector-title inspector))
+            (format nil "Inspect ~a" (object-summary (inspector-target inspector) 63))))
+    (dolist (row (inspector-rows inspector))
+      (setf (text (slot-editor-value-morph row))
+            (handler-case (object-summary (slot-editor-value row) 43)
+              (error () "<field changed; refresh>"))))))

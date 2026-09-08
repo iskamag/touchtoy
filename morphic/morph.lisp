@@ -315,3 +315,7 @@
      (lambda (node)
        (when (and (typep node 'gl-morph) (trial:container node))
          (trial:leave node (trial:container node)))) child)))
+
+(defgeneric step-morph (morph dt)
+  (:documentation "Advance a live morph by DT seconds. The default does nothing.")
+  (:method ((m morph-mixin) dt) (declare (ignore dt)) (values)))

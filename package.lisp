@@ -43,9 +43,9 @@
     #:resolve-context #:context-lineage #:+morphic-context+
     ;; Modal FSM + zones + device models
     #:live-summary #:n-modifier #:n-canvas #:modifiers #:modifier-zones
-    #:canvas-fingers #:summary-owner #:*current-summary* #:mode #:mode-active-p #:mode-enter
+    #:canvas-fingers #:summary-owner #:*current-summary* #:mode #:mode-name #:mode-active-p #:mode-enter
     #:mode-exit #:mode-live #:add-mode #:update-modes #:run-mode-live
-    #:current-mode #:current-mode-name #:clear-modes #:defmode
+    #:*modes* #:*current-mode* #:current-mode #:current-mode-name #:clear-modes #:defmode
     #:zone-layout #:edge-width-ratio #:band-rows #:corner-cols #:layout-mirror
     #:system-corner #:object-corner #:edge-side #:classify-zone
     #:laptop-layout #:desktop-layout
@@ -61,7 +61,7 @@
     #:input-session #:make-input-session #:on-resolve
     #:pending-strokes #:active-strokes #:active-captures #:history #:last-gesture
     #:last-modulator-state #:session-width #:session-height
-    #:handle-down #:handle-move #:handle-up #:maybe-emit #:emit-now
+    #:handle-down #:handle-move #:handle-up #:unschedule-emit #:maybe-emit #:emit-now
    ;; Apps
     #:start-monitor #:capture #:capture-touchpad #:replay
     #:start-canvas

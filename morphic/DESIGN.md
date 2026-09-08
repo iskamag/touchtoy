@@ -9,6 +9,31 @@ not things to guess.
 
 ---
 
+
+## Current implementation and clarification (2026-09-09)
+
+The listener follows the object-centered Pharo workflow: retained source,
+selection-based Do/Print/Inspect, a bound receiver, navigable object references,
+and editable methods that change existing instances. See the object inspection
+workflow in [Pharo 9 by Example](https://books.pharo.org/pharo-by-example9/pdf/2022-03-26-index.pdf).
+The older single-line
+listener description below is superseded. The inspector and source tools are
+ordinary compositions in the same morph tree. `gesture-context` is inherited
+through ownership; no application registration or lifecycle container is needed.
+
+The current shell uses `defmode` and device summaries, separate corner grammars,
+release-aim focus, live pan/pinch, and modifier-release ownership of captures.
+Tool grammar is local to the tools. VSync and a 60 FPS pacing fallback are the
+normal rendering policy; automated rendering tests run at 10 FPS.
+
+The full TableLayout port in Appendix A remains unfinished. Tool placement is
+currently explicit, and must not be mistaken for that port. Live source and
+object references are retained in memory; image persistence and debugger/restart
+interaction remain open implementation work. The rejected application's snapshot
+scheme and touch overlay are not part of this implementation. The visual response
+in Phase 2 / Appendix B remains a design direction, not permission to repeat that
+overlay. Glass rendering is also unfinished.
+
 ## 1. What this is for
 
 A **gesture-driven morphic system**: design apps, prototype game UIs,
@@ -150,9 +175,8 @@ route to the rule engine under the `:morphic` context.
   rounded corners (have), smooth type (ASCII now → MSDF later). All
   morph *style* slots.
 - **Inspector / listener / halo** — built from morphs (the squeaky
-  rule), opened via the system/object corners. Inspector = a
-  table-layout of slot editors; listener = a transcript + a
-  single-line key-driven input for cut 1.
+  rule), opened via the system/object corners. Inspector explores live fields; listener retains editable source and
+  evaluates selections in an object context. Both expose their own morphs.
 
 ## 6. Spatial model + multitasking  [decided in direction, details open]
 

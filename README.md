@@ -1,89 +1,95 @@
+# touchtoy
 
-A gesture-language interpreter for laptop touchpads. Raw touches come in via evdev straight from `/dev/input/eventN` (or a mouse fallback), get classified into gesture tokens by a CLOS pipeline, and feed a rule engine where **sequences of gestures form a language**
+A gesture language and a live Morphic environment on Common Lisp. Touches become
+CLOS gesture objects; sequences feed contextual rules. Morphs compose through
+`owner` / `submorphs`, and the tools inspect and change those same running objects.
 
-The formulas for the whole pipeline is written in [`docs/gesture-math.md`](docs/gesture-math.md); the spec which `src/stroke.lisp` implements
+The classifier is described in [gesture math](docs/gesture-math.md). The Morphic
+[design note](morphic/DESIGN.md) records the intended system and unfinished work.
 
-## Run
+## Run the Morphic world
 
-```lisp
-(asdf:load-system :touchtoy)
-
-;; the demo: a real-time sigil-dueling card game (see below)
-(touchtoy:start-touchpad-game)                  ; on a touchpad
-(touchtoy:start-game)                           ; mouse fallback (no touchpad needed)
-
-;; tools
-(touchtoy:start-touchpad-monitor)               ; terminal gesture printer + trail
-(touchtoy:start-touchpad-canvas)                ; swap-on-scratch demo + water ripples
-(touchtoy:start-touchpad-monitor :grab t)       ; exclusive grab
-(touchtoy:start-monitor)                        ; mouse fallback monitor
-(touchtoy:start-canvas)
-```
-
-`ESC` quits, `R` restarts the game. Touchpad access needs membership in the
-`input` group for `/dev/input/eventN`.
-
-## The demo — JESTURE: Sigil Duel
-
-You vs the Jester. Your spellbook is a row of cards along the bottom; **each card is a sigil, a sequence of gestures**. Draw a card's sigil to cast it.
-
-| sigil (draw this)         | card    | effect                                  |
-|---------------------------|---------|-----------------------------------------|
-| line                      | Jab     | quick damage                            |
-| corner (quarter-arc)      | Arc     | damage                                  |
-| circle                    | Ward    | shield                                  |
-| half-scratch (the arrow)  | Pierce  | damage, ignores shield                  |
-| scratch                   | Reverse | **reflect** the Jester's telegraphed spell |
-| corner -> line            | Nova    | big damage (a two-gesture combo)        |
-
-- **Energy** regenerates in real time; the Jester casts on its own clock, act live.
-- **Two fingers spread = Amplify** the next cast; **pinch = Surge** energy;
-  **two-finger swipe** scrolls the book (these stream live, not on lift).
-- **Hold a finger in the bottom-left corner = Guard** (the spec's reserved global
-  zone) — halves the next hit.
-- Single sigils fire instantly; a combo (e.g. Nova) chains if you draw the next
-  gesture within ~0.5 s, otherwise the partial incantation resolves on its own.
-
-It is the framework's stress test: gesture *language* (sequenced sigils through the rule engine), *speed* (real-time energy + AI), *liveness* (streamed scroll/pinch), *zones + modifier*, and *multitouch.*
-
-## Gesture vocabulary
-
-CLOS classes: `dot`, `line`, `corner`, `circle`, `scratch`, `half-scratch`,
-`expand`, `shrink`, `pan`, `modifier`. Protocol: `gesture-kind`,
-`gesture-direction`, `gesture-from`, `gesture-to`, `gesture-bbox`, `gesture-inner`.
-
-Highlights of the corrected classifier (full detail in the math doc):
-
-- **corner = a quarter-circle arc** (per the spec), not a straight diagonal line.
-- **scratch vs half-scratch** is decided by the *opening angle between the two arms,* length-invariant. A scratch retraces; a half-scratch (the arrow / Aries ♈) mirrors.
-- **one stroke can contain several tokens** (vertices split it).
-- **expand / shrink** are isolated from translation and rotation by a similarity decomposition, so a multitouch swipe (`pan`) or orbit is never misread as a pinch.
-- **dot vs modifier** is decided by duration + concurrency: a brief stationary tap is a `dot`; a held one (or one held while another finger draws) is a `modifier` carrying its zone.
-
-## Liveness
-
-Beyond the discrete on-lift tokens, the input layer streams a live channel while fingers are down: `(:drag ...)` for single-finger moves and `(:scroll ...)` / `(:pinch …)` for two fingers, so things can be dragged and scrolled in real time. A stroke the app consumes live is suppressed from the discrete stream.
-
-## Rules
+Start SBCL with enough dynamic space for Trial (`sbcl --dynamic-space-size 4096`),
+load Quicklisp, then from this checkout:
 
 ```lisp
-(defrule name context pattern lambda-list &body body)
+(asdf:load-asd (truename "touchtoy.asd"))
+(asdf:load-asd (truename "morphic/touchtoy-morphic.asd"))
+(asdf:load-system :touchtoy-morphic)
+(morph:launch)                       ; touchpad, with mouse fallback
+;; or (morph:launch-mouse)           ; never opens/grabs the touchpad
 ```
 
-Pattern items: `:keyword` (exact kind), `(var keyword)` (typed bind), `var` (bind any). Rules are tried longest-pattern-first; the buffer is held while a prefix of some longer rule could still match, and a chord timeout (`flush-buffer`) resolves a partial sequence that has gone quiet.
+Rendering uses VSync with a 60 FPS pacing fallback. Trial launch arguments can
+override `:target-framerate`. Touchpad access requires access to `/dev/input/eventN`.
+
+- Hold two contacts on the modifier edge and aim with a canvas contact; release
+  to focus a morph. Mouse fallback: **Alt + release**.
+- Two canvas contacts in that mode pan and pinch-zoom; three use a larger scale.
+  **Alt + wheel** is the mouse zoom fallback.
+- The system corner's circle/half-scratch opens source on the focused object;
+  the object corner opens its inspector. **F1 / F2 / F3** provide keyboard
+  access to source, inspector, and methods.
+- The canvas grammar belongs to the focused morph's `gesture-context`, inherited
+  through its owners. Tool controls use their own grammar. Ordinary canvas dots
+  and scratches have no shell selection or deletion meaning.
+
+## Work on live objects
+
+Focus one of the sample shapes and press **F1**. The source surface retains its
+receiver even when focus changes. For example:
 
 ```lisp
-(defrule swap :canvas ((a :tap-object) (b :tap-object) :scratch) (ga gb gs)
-  (declare (ignore gs))
-  (rotatef (tt-object-x (cdr ga)) (tt-object-x (cdr gb))))
+(setf (rect-w (bounds *receiver*)) 300)
 ```
 
-## Tests
+**Do it** evaluates the selection, or the current line when there is no selection.
+**Print it** inserts the printed result; **Inspect it** opens the returned object.
+Source remains in the morph after evaluation. **Record** exposes all returned
+values, output, the receiver, and any condition as live objects.
 
-```lisp
-(asdf:load-system :touchtoy)
-(load "tests/test-classifier.lisp")
-(touchtoy-tests:run-tests)
+The keyboard editing fallback supports multiline text, arrows, Home/End,
+Shift-selection, Ctrl-A, Backspace/Delete, and Enter for a newline. Ctrl-D/P/I
+invoke Do/Print/Inspect. Tap a source location to place its caret; focus a tool
+first using release-aim, then tap its controls.
+
+**F2** inspects the focused morph. Select a field and **Follow** to explore the
+referenced object; **Back** returns to the original object. Cons cells, arrays,
+hash tables, structures, conditions and CLOS slots are inspectable. **Edit**
+binds the current field value as `*value*`; **Store** evaluates the source and
+writes its result into the live field. Source in the inspector binds `*receiver*`
+to the inspected object. Field values refresh four times per second; **Refresh** rebuilds the field list.
+
+**Methods** / **F3** lists methods on the object's class and superclasses. Select
+a method, edit its defining form, and **Accept** (Ctrl-S) to replace it in the
+running Lisp. Existing instances immediately use the replacement. On SBCL,
+source is recovered from checkout files; generated methods may have no editable
+source. Accepted source is retained in memory. These operations do not save an
+image or rewrite source files automatically.
+
+The inspector, source editor, results, commands and method browser are themselves
+morphs. You can focus and inspect them too.
+
+## Gesture library and tests
+
+The standalone tools remain available through `touchtoy:start-monitor`,
+`start-canvas`, `start-touchpad-monitor` and `start-touchpad-canvas`.
+`active-captures` exposes current strokes for live interaction; the resolution
+callback delivers completed groups once, preserving classifier order. Completed
+history remains available to recording tools.
+
+```sh
+scripts/test             # classifier, runtime and headless Morphic checks
+scripts/test --core
+scripts/test --morphic
+scripts/test-gui         # isolated Xvfb, one CPU, 10 FPS, 30-second deadline
 ```
 
-Covers every primitive, scratch/half-scratch (kind under jitter + inner shape on clean geometry), multitouch (expand/shrink and the swipe/orbit rejections), tap-vs-modifier, and two seeded **hit-rate** tests for imperfect scratches and arrows.
+The GUI check exercises source evaluation, adding a composed morph during
+rendering, inspecting its bounds, and replacing a method on an existing object.
+Set `TOUCHTOY_SMOKE_IMAGE=/tmp/touchtoy.png` to capture its final view.
+
+Still unfinished: the full Squeak TableLayout port, richer text input and editing,
+interactive debugger/restarts, image-level persistence, and the glass rendering
+pipeline. The current tool placement is explicit; it is not the specified full
+TableLayout implementation.
