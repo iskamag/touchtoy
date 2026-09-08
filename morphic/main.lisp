@@ -14,7 +14,7 @@
    (try-touchpad :initarg :try-touchpad :initform t :reader main-try-touchpad)
    (touchpad-grab :initarg :touchpad-grab :initform t :reader main-touchpad-grab))
   (:default-initargs
-   :target-framerate 30
+   :target-framerate 60
    :context '(:version (3 3) :profile :core :vsync :on
                        :title "touchtoy-morphic" :width 960 :height 600)))
 
