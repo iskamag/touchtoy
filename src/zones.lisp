@@ -94,5 +94,5 @@
   (make-instance 'zone-layout))
 
 (defun desktop-layout ()
-  "Right-edge modifier band (mouse right-hand reach), SW=system, NW=object."
-  (make-instance 'zone-layout :edge-side :right))
+  "Right-edge modifier band (mouse right-hand reach), SE=system, NE=object."
+  (make-instance 'zone-layout :edge-side :right :system-corner :se :object-corner :ne))

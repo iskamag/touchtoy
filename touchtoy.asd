@@ -7,10 +7,10 @@
   :components
   ((:file "package")
    (:file "src/stroke")
-   (:file "src/language")
-   (:file "src/language-standard")
    (:file "src/math")
    (:file "src/context")
+   (:file "src/language")
+   (:file "src/language-standard")
    (:file "src/zones")
    (:file "src/modes")
    (:file "src/device")

@@ -10,9 +10,12 @@
 ;;; ============================================================
 
 (defclass morphic-main (trial:main)
-  ((world :accessor main-world :initform nil))
+  ((world :accessor main-world :initform nil)
+   (try-touchpad :initarg :try-touchpad :initform t :reader main-try-touchpad)
+   (touchpad-grab :initarg :touchpad-grab :initform t :reader main-touchpad-grab))
   (:default-initargs
-   :context '(:version (3 3) :profile :core :vsync :adaptive
+   :target-framerate 30
+   :context '(:version (3 3) :profile :core :vsync :on
                        :title "touchtoy-morphic" :width 960 :height 600)))
 
 (defmethod setup-scene ((main morphic-main) scene)
@@ -27,7 +30,8 @@
   (enter (make-instance 'river) scene)
   ;; the world (an empty shell for cut-2) + a couple of glass placeholder
   ;; panels so it reads as a shell, not a blank.
-  (let* ((world (make-instance 'world-morph :bounds (make-rect 0 0 960 600)))
+  (let* ((world (make-instance 'world-morph :try-touchpad (main-try-touchpad main)
+                                      :touchpad-grab (main-touchpad-grab main) :bounds (make-rect 0 0 960 600)))
          (panel1 (make-instance 'rectangle-morph
                                 :bounds (make-rect 120 140 260 180)
                                 :fill (vec 0.6 0.8 0.9 0.10)
@@ -70,5 +74,5 @@
   (apply #'trial:launch 'morphic-main args))
 
 (defun launch-mouse (&rest args)
-  "Alias for LAUNCH (mouse fallback). Touchpad support is cut 2."
-  (apply #'launch args))
+  "Launch with mouse input, without opening or grabbing the touchpad."
+  (apply #'launch :try-touchpad nil args))

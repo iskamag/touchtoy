@@ -77,9 +77,14 @@
   (:documentation "Remove CHILD from PARENT. Returns CHILD (or NIL)."))
 
 (defmethod add-submorph ((parent morph-mixin) (child morph-mixin) &key (index nil indexp))
+  (when (loop for node = parent then (owner node)
+              while node thereis (eq node child))
+    (error "A morph cannot contain itself or one of its ancestors."))
+  (when (and indexp index (or (not (integerp index)) (minusp index)))
+    (error "Invalid submorph index: ~S" index))
   (when (owner child) (remove-from-owner child))
   (let ((subs (submorphs parent)))
-    (cond ((and indexp index (plusp index))
+    (cond ((and subs indexp index (plusp index))
            (let* ((n (min index (length subs)))
                   (tail (nthcdr (1- n) subs)))
              (setf (cdr tail) (cons child (cdr tail)))))
@@ -115,18 +120,39 @@
   should not intercept pointer events.")
   (:method ((m morph-mixin)) t))
 
+(defun point-in-morph (morph x y)
+  "Map a point in the owner's coordinates into MORPH's local coordinates."
+  (transform-point-into (morph-transform morph)
+                        (- x (rect-x (bounds morph)))
+                        (- y (rect-y (bounds morph)))))
+
+(defun point-from-morph (morph x y)
+  (multiple-value-bind (px py) (apply-transform-to-point (morph-transform morph) x y)
+    (values (+ px (rect-x (bounds morph))) (+ py (rect-y (bounds morph))))))
+
+(defun morph-to-world (morph x y)
+  (loop for node = morph then (owner node)
+        while (and node (owner node))
+        do (multiple-value-setq (x y) (point-from-morph node x y)))
+  (values x y))
+
+(defun world-to-morph (morph x y)
+  (let ((chain (loop for node = morph then (owner node)
+                     while (and node (owner node)) collect node)))
+    (dolist (node (reverse chain))
+      (multiple-value-setq (x y) (point-in-morph node x y))))
+  (values x y))
+
 (defun frontmost-at (morph lx ly)
-  "Topmost submorph of MORPH (frontmost = last in submorphs) whose LOCAL
-  bounds contain local point (LX,LY), after accounting for each child's
-  own transform. Returns the child morph (descended into) or MORPH itself.
-  MORPH's own transform is NOT applied — the caller must already be in
-  MORPH's local space."
-  (loop for child in (reverse (submorphs morph))
-        ;; project the local point into the child's coordinate frame
-        for (cx cy) = (multiple-value-list (transform-point-into (morph-transform child) lx ly))
-        when (and (hittable-p child) (rect-contains-p (bounds child) cx cy))
-          do (return (frontmost-at child cx cy))
-        finally (return morph)))
+  "Hit-test in MORPH-local coordinates. Transparent parents allow child hits."
+  (or (loop for child in (reverse (submorphs morph))
+            for (cx cy) = (multiple-value-list (point-in-morph child lx ly))
+            for hit = (frontmost-at child cx cy)
+            when hit return hit)
+      (when (and (hittable-p morph)
+                 (rect-contains-p (make-rect 0 0 (rect-w (bounds morph))
+                                             (rect-h (bounds morph))) lx ly))
+        morph)))
 
 (defun map-morphs (fn morph)
   "Apply FN to each SUBMORPH of MORPH (not MORPH itself), depth-first."
@@ -221,39 +247,29 @@
   entity, so the rendering pipeline positions the morph via the standard
   apply-transforms machinery."))
 
-(defmethod apply-transforms progn ((m gl-morph))
-  ;; The Y-flip: morph bounds are top-left / +Y down (screen-like); Trial's
-  ;; 2d-camera is bottom-left / +Y up. We convert here, in the model-matrix
-  ;; (the documented place for per-entity transforms), so a morph at top-left
-  ;; (x,y) with size (w,h) centers at world (x+w/2, H-y-h/2). H is read at
-  ;; render time (the context exists); the old slot-sync bug was reading it
-  ;; at MAKE-INSTANCE time.
-  ;;
-  ;; Stage 2 camera: we also apply the world's pan + zoom so the plane is
-  ;; navigable.  World-space (WX,WY) -> screen:
-  ;;   sx = (wx - cam-x) * zoom
-  ;;   sy = (wy - cam-y) * zoom
-  ;; Then the usual y-flip to Trial space:  cy = H - sy - h/2.
-  (let* ((b (bounds m))
-         (af (morph-transform m))
-         (H  (let ((ctx (ignore-errors (trial:context trial:+main+))))
-               (if ctx (trial:height ctx) 0.0)))
-         (world (find-world m))
+(defun apply-morph-frame (m)
+  "Compose the camera and every ancestor's local frame into the GL matrix."
+  (let* ((world (find-world m))
          (zoom (if world (camera-zoom world) 1.0d0))
-         (cam-x (if world (camera-x world) 0.0d0))
-         (cam-y (if world (camera-y world) 0.0d0))
-         (wx (- (rect-x b) cam-x))
-         (wy (- (rect-y b) cam-y))
-         (cx (* (+ wx (* 0.5 (rect-w b))) zoom))
-         (cy (- H (* (+ wy (* 0.5 (rect-h b))) zoom)))
-         (sx (* (rect-w b) (transform-sx af) zoom))
-         (sy (* (rect-h b) (transform-sy af) zoom)))
-    (trial:translate-by cx cy 0.0 (model-matrix))
-    (unless (zerop (transform-rotate af))
-      ;; negate: the y-flip inverts chirality, so a +theta morph-rotate
-      ;; must rotate the other way in y-up space.
-      (trial:rotate-by 0.0 0.0 1.0 (- (transform-rotate af)) (model-matrix)))
-    (trial:scale-by sx sy 1.0 (model-matrix))))
+         (height (if world (rect-h (bounds world)) 0)))
+    (trial:reset-matrix (model-matrix))
+    (trial:translate-by 0 height 0 (model-matrix))
+    (trial:scale-by zoom (- zoom) 1 (model-matrix))
+    (when world
+      (trial:translate-by (- (camera-x world)) (- (camera-y world)) 0 (model-matrix)))
+    (dolist (node (reverse (loop for node = m then (owner node)
+                                while (and node (not (eq node world))) collect node)))
+      (let ((b (bounds node)) (af (morph-transform node)))
+        (trial:translate-by (+ (rect-x b) (affine-tx af))
+                            (+ (rect-y b) (affine-ty af)) 0 (model-matrix))
+        (trial:rotate-by 0 0 1 (- (affine-rotate af)) (model-matrix))
+        (trial:scale-by (affine-sx af) (affine-sy af) 1 (model-matrix))))))
+
+(defmethod apply-transforms :around ((m gl-morph))
+  (apply-morph-frame m)
+  (let ((b (bounds m)))
+    (trial:translate-by (* 0.5 (rect-w b)) (* 0.5 (rect-h b)) 0 (model-matrix))
+    (trial:scale-by (rect-w b) (- (rect-h b)) 1 (model-matrix))))
 
 ;;; --- morph-tree <-> Trial-scene sync -----------------------
 ;;;
@@ -279,12 +295,23 @@
         when (null m) return nil
         when (typep m 'world-morph) return m))
 
-(defmethod add-submorph :after (parent (child gl-morph) &key &allow-other-keys)
-  (let ((scene (%scene-of child)))
-    (when (and scene (typep child 'trial:entity) (not (trial:container child)))
-      (trial:enter child scene))))
+(defun enter-morph-tree (morph scene)
+  (map-morphs-including-self
+   (lambda (node)
+     (when (and (typep node 'gl-morph) (not (trial:container node)))
+       (if (and trial:+main+ (eq scene (trial:scene trial:+main+))
+                (eq (trial:state trial:+main+) 'trial:render-loop))
+           (trial:enter-and-load node scene trial:+main+)
+           (trial:enter node scene)))) morph))
 
-(defmethod remove-submorph :after (parent (child gl-morph))
-  (when (and (typep child 'trial:entity) (trial:container child))
-    (trial:leave child (trial:container child))))
+(defmethod add-submorph :after ((parent morph-mixin) (child morph-mixin)
+                               &key &allow-other-keys)
+  (let ((scene (%scene-of parent)))
+    (when scene (enter-morph-tree child scene))))
 
+(defmethod remove-submorph :before ((parent morph-mixin) (child morph-mixin))
+  (when (eq parent (owner child))
+    (map-morphs-including-self
+     (lambda (node)
+       (when (and (typep node 'gl-morph) (trial:container node))
+         (trial:leave node (trial:container node)))) child)))

@@ -59,7 +59,7 @@
     #:+base-sigils+ #:+operator-roles+
     ;; Input
     #:input-session #:make-input-session #:on-resolve
-    #:active-strokes #:active-captures #:history #:last-gesture
+    #:pending-strokes #:active-strokes #:active-captures #:history #:last-gesture
     #:last-modulator-state #:session-width #:session-height
     #:handle-down #:handle-move #:handle-up #:maybe-emit #:emit-now
    ;; Apps

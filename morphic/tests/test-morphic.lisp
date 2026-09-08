@@ -119,8 +119,9 @@
          (button (make-instance 'morph :bounds (make-rect 20 20 30 30))))
     (add-submorph world panel)
     (add-submorph panel button)
-    ;; click inside button coords (20,20 is in button & panel)
-    (is (eq (frontmost-at world 25 25) button))
+    ;; child (20,20) is relative to panel (10,10).
+    (is (eq (frontmost-at world 35 35) button))
+    (is (eq (frontmost-at world 25 25) panel))
     ;; click inside panel but outside button
     (is (eq (frontmost-at world 50 80) panel))))
 
@@ -261,3 +262,37 @@
 (defun run-tests ()
   "Alias for RUN."
   (run))
+
+
+(test tree-rejects-cycles-and-handles-index-on-empty
+  (let ((parent (make-instance 'morph)) (child (make-instance 'morph)))
+    (add-submorph parent child :index 5)
+    (is (eq parent (owner child)))
+    (signals error (add-submorph child parent))
+    (signals error (add-submorph parent parent))
+    (is (null (owner parent)))))
+
+
+(test nested-hit-testing-and-transforms
+  (let ((root (make-instance 'morph :bounds (make-rect 0 0 800 600)))
+        (panel (make-instance 'morph :bounds (make-rect 200 100 300 300)
+                                    :transform (make-transform :scale (vec 2 2))))
+        (button (make-instance 'morph :bounds (make-rect 10 20 50 30))))
+    (add-submorph root panel)
+    (add-submorph panel button)
+    (is (eq button (frontmost-at root 230 150)))
+    (is (eq panel (frontmost-at root 205 105)))
+    (multiple-value-bind (x y) (touchtoy-morphic::morph-to-world button 5 5)
+      (is (≈ x 230)) (is (≈ y 150))
+      (multiple-value-bind (lx ly) (touchtoy-morphic::world-to-morph button x y)
+        (is (≈ lx 5)) (is (≈ ly 5))))))
+
+
+(test transparent-halo-does-not-hide-handles
+  (let* ((root (make-instance 'morph :bounds (make-rect 0 0 500 500)))
+         (target (make-instance 'morph :bounds (make-rect 100 100 100 100))))
+    (add-submorph root target)
+    (let ((halo (halo-for target)))
+      (is (typep (frontmost-at root 100 100) 'handle-morph))
+      (is (eq target (frontmost-at root 120 120)))
+      (dismiss-halo halo))))

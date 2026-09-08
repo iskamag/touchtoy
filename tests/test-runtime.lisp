@@ -16,6 +16,8 @@
 (in-package #:touchtoy-runtime-tests)
 
 (def-suite* touchtoy-runtime-tests)
+(defvar *entered* nil)
+(defvar *exited* nil)
 
 ;;; ============================================================
 ;;; Shared math
@@ -202,3 +204,122 @@
 
 (defun run () (run! 'touchtoy-runtime-tests))
 (defun run-tests () (run))
+
+
+(test context-redefinition-preserves-rules
+  (let ((c (defcontext :reloadable)))
+    (register-rule 'reload-rule c '(:dot) (lambda (g) (declare (ignore g))))
+    (is (eq c (defcontext :reloadable :doc "updated")))
+    (is (= 1 (length (context-rules c))))
+    (signals error (ensure-context :reloadable :parent c))))
+
+
+(test child-rules-shadow-parent
+  (defcontext :precedence-parent)
+  (defcontext :precedence-child :parent :precedence-parent)
+  (let ((hits nil))
+    (register-rule 'same :precedence-parent '(:dot)
+                   (lambda (g) (declare (ignore g)) (push :parent hits)))
+    (register-rule 'same :precedence-child '(:dot)
+                   (lambda (g) (declare (ignore g)) (push :child hits)))
+    (reset-buffer)
+    (feed-gesture (make-instance 'dot) :precedence-child)
+    (is (equal '(:child) hits))))
+
+
+(test sequence-fallback-preserves-order
+  (clear-rules :sequence-test)
+  (let ((hits nil))
+    (register-rule 'one :sequence-test '(:line)
+                   (lambda (g) (declare (ignore g)) (push :line hits)))
+    (register-rule 'two :sequence-test '(:line :circle)
+                   (lambda (&rest g) (declare (ignore g)) (push :combo hits)))
+    (register-rule 'tap :sequence-test '(:dot)
+                   (lambda (g) (declare (ignore g)) (push :dot hits)))
+    (reset-buffer)
+    (feed-gestures (list (make-instance 'line) (make-instance 'dot)) :sequence-test)
+    (is (equal '(:dot :line) hits))
+    (setf hits nil)
+    (feed-gesture (make-instance 'line) :sequence-test)
+    (is (null hits))
+    (flush-buffer :sequence-test)
+    (is (equal '(:line) hits))))
+
+
+(test input-release-is-final-point-and-history-is-drained
+  (let ((deliveries nil))
+    (let ((s (make-input-session :on-resolve
+                                 (lambda (tokens mods) (declare (ignore mods))
+                                   (push tokens deliveries)))))
+      (handle-down s :a 200 200 0)
+      (handle-up s :a 400 200 100000)
+      (is (eq :line (gesture-kind (first (first deliveries)))))
+      (is (null (pending-strokes s)))
+      (emit-now s)
+      (is (= 1 (length deliveries)))
+      (handle-down s :a 400 200 200000)
+      (handle-up s :a 400 200 210000)
+      (is (= 2 (length deliveries)))
+      (is (eq :dot (gesture-kind (first (first deliveries))))))))
+
+
+(test input-preserves-classifier-sequence
+  (let* ((s (make-input-session))
+         (points (loop for (x y) in '((200 200) (250 200) (300 200)
+                                     (350 200) (350 250) (350 300) (350 350))
+                       for time from 0 by 20000
+                       collect (make-point :x (df x) :y (df y) :t time)))
+         (stroke (make-stroke :points points :finger :a :start 0 :end 120000))
+         (expected (mapcar #'gesture-direction (classify stroke))))
+    (is (< 1 (length expected)))
+    (setf (pending-strokes s) (list stroke))
+    (emit-now s)
+    (is (equal expected (mapcar #'gesture-direction (last-gesture s))))))
+
+
+(test device-summary-keeps-all-modifier-zones
+  (let ((s (%mk-session '((:a 5 5 :mod) (:b 5 595 :mod)))))
+    (let ((summary (summarize (make-instance 'laptop-device) s)))
+      (is (= 2 (length (modifiers summary))))
+      (is (= 2 (length (modifier-zones summary)))))))
+
+
+(test grace-period-drains-disjoint-strokes-in-order
+  (let ((directions nil))
+    (let ((s (make-input-session :group-grace 50000
+               :on-resolve (lambda (tokens mods) (declare (ignore mods))
+                             (push (gesture-direction (first tokens)) directions)))))
+      (handle-down s :a 200 200 0)
+      (handle-up s :a 400 200 100000)
+      (handle-down s :a 400 200 110000)
+      (handle-up s :a 200 200 210000)
+      (maybe-emit s 270000)
+      (is (equal '(:w :e) directions))
+      (is (null (pending-strokes s))))))
+
+
+(test capture-tool-retains-completed-strokes
+  (uiop:with-temporary-file (:pathname path :type "sexp")
+    (let ((app (make-instance 'touchtoy::capture-app :path path)))
+      (setf (touchtoy::session app) (touchtoy::%make-capture-session app))
+      (let ((session (touchtoy::session app)))
+        (handle-down session :a 200 200 0)
+        (handle-up session :a 400 200 100000)
+        (handle-down session :a 400 200 200000)
+        (handle-up session :a 200 200 300000)
+        (is (= 2 (length (history session))))
+        (is (= 2 (length (touchtoy::%read-strokes path)))))
+      (touchtoy::capture-flush app)
+      (is (= 2 (length (touchtoy::%read-strokes path)))))))
+
+
+(test bounded-history-does-not-drop-pending-grace-groups
+  (let ((deliveries 0))
+    (let ((session (make-input-session :history-limit 1 :group-grace 50000
+                     :on-resolve (lambda (tokens mods) (declare (ignore tokens mods)) (incf deliveries)))))
+      (dotimes (i 3)
+        (handle-down session :a 200 200 (* i 20000))
+        (handle-up session :a 200 200 (+ (* i 20000) 10000)))
+      (maybe-emit session 100000)
+      (is (= 3 deliveries))
+      (is (= 1 (length (history session)))))))

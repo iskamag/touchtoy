@@ -1,0 +1,23 @@
+(require :asdf)
+(let* ((root (uiop:pathname-parent-directory-pathname
+              (uiop:pathname-directory-pathname *load-truename*)))
+       (quicklisp (merge-pathnames "quicklisp/setup.lisp" (user-homedir-pathname))))
+  (when (probe-file quicklisp) (load quicklisp))
+  (handler-bind ((error (lambda (c) (format *error-output* "~&Test run failed: ~a~%" c) (uiop:quit 1))))
+    (asdf:load-asd (merge-pathnames "touchtoy.asd" root))
+    (asdf:load-asd (merge-pathnames "morphic/touchtoy-morphic.asd" root))
+    (let* ((morphic-only (member "--morphic" (uiop:command-line-arguments) :test #'string=))
+           (core-only (member "--core" (uiop:command-line-arguments) :test #'string=))
+           (suites nil))
+      (unless morphic-only
+        (load (merge-pathnames "tests/test-classifier.lisp" root))
+        (load (merge-pathnames "tests/test-runtime.lisp" root))
+        (setf suites (list :touchtoy-tests :touchtoy-runtime-tests)))
+      (unless core-only
+        (load (merge-pathnames "morphic/tests/test-morphic.lisp" root))
+        (setf suites (append suites (list :touchtoy-morphic-tests))))
+      (let ((passed t))
+        (dolist (suite suites)
+          (unless (uiop:symbol-call :fiveam :run! (find-symbol (string suite) suite))
+            (setf passed nil)))
+        (uiop:quit (if passed 0 1))))))

@@ -1,6 +1,7 @@
 (defpackage #:touchtoy-morphic
   (:nicknames #:morph)
   (:use #:cl+trial)
+  (:shadowing-import-from #:cl #:load)
   (:local-nicknames (#:tt #:touchtoy)
                     (#:v #:org.shirakumo.verbose))
   ;; closer-mop for runtime slot introspection (the inspector)
@@ -21,7 +22,7 @@
    ;; COLOR is *not* shadowed: we want (colored-entity's COLOR slot) to be
    ;; the same symbol as Trial's COLOR, so :fill initargs actually tint
    ;; shapes instead of falling back to colored-entity's blue default.
-   (:shadow #:fill #:text #:background #:launch)
+   (:shadow #:fill #:text #:background #:launch #:transform-matrix)
   ;; --- math helpers (this package; vec/mat come from Trial's math) ---
   (:export #:make-rect #:rect-x #:rect-y #:rect-w #:rect-h #:rect-right #:rect-bottom
            #:copy-rect #:rect-contains-p #:rect-intersect #:rect-union

@@ -85,11 +85,10 @@
                                            (format nil "~a" (slot-value target name))
                                            "<<unbound>>")
                                  :bounds (make-rect 0 0 120 18)))
-            (add-submorph inspector
-                          (add-submorph editor
+            (add-submorph editor
                                         (make-instance 'text-morph
                                                        :text (string-downcase (string name))
-                                                       :bounds (make-rect 0 0 70 18))))
+                                                       :bounds (make-rect 0 0 70 18)))
             (add-submorph editor (slot-editor-value-morph editor))
             (add-submorph inspector editor)))))
     (layout inspector (bounds inspector))

@@ -34,10 +34,18 @@
                                         :action action :priority priority)
                              (delete name (gethash ctx *rules*) :key #'rule-name))
                        #'rule<))
+    (setf (context-rules ctx) (gethash ctx *rules*))
     name))
 
 (defun clear-rules (&optional context)
-  (if context (remhash (resolve-context context) *rules*) (clrhash *rules*))
+  (if context
+      (let ((ctx (resolve-context context)))
+        (setf (context-rules ctx) nil)
+        (remhash ctx *rules*))
+      (progn
+        (maphash (lambda (ctx rules) (declare (ignore rules))
+                   (setf (context-rules ctx) nil)) *rules*)
+        (clrhash *rules*)))
   (values))
 
 (defmacro defrule (name context pattern args &body body)
@@ -96,14 +104,14 @@
 (defun params-match-1 (gesture key val)
   (let ((actual (gesture-attribute gesture key)))
     (cond ((and (consp val) (not (null val)))
-           (and actual (member actual val :test #'eq)))
-          (t (eq actual val)))))
+           (and actual (member actual val :test #'equal)))
+          (t (equal actual val)))))
 
 (defun match-pattern (pattern gestures)
   (if (> (length pattern) (length gestures))
       :fail
       (let* ((n (length pattern))
-             (relevant (last gestures n))
+             (relevant (subseq gestures 0 n))
              (matched nil)
              (failed nil))
         (loop for p in pattern
@@ -129,7 +137,7 @@
         (unless (gethash r seen)
           (setf (gethash r seen) t)
           (push r merged))))
-    (stable-sort merged #'rule<)))
+    (stable-sort (nreverse merged) #'rule<)))
 
 (defun find-matching-rule (context)
   (dolist (rule (%rules-for context))
@@ -159,10 +167,10 @@
     (multiple-value-bind (rule matched) (find-matching-rule context)
       (if rule
           (let ((pattern-len (length (rule-pattern rule))))
-            (apply (rule-action rule) matched)
             (if (>= (length *buffer*) pattern-len)
                 (setf *buffer* (subseq *buffer* pattern-len))
-                (setf *buffer* nil)))
+                (setf *buffer* nil))
+            (apply (rule-action rule) matched))
           (pop *buffer*)))))
 
 (defun feed-gesture (gesture &optional context)

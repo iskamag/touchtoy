@@ -63,7 +63,7 @@
         (make-instance 'live-summary
           :n-modifier (length modifiers)
           :n-canvas (length canvas-fingers)
-          :modifiers (nreverse modifiers)
+          :modifiers (reverse modifiers)
           :modifier-zones (let ((r (nreverse (mapcar #'cdr modifiers))))
                             (delete-duplicates r :test #'eq))
           :canvas-fingers (nreverse canvas-fingers)

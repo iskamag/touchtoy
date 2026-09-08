@@ -93,8 +93,8 @@
                          (:resize (rect-bottom tb))
                          (:inspect (rect-bottom tb))
                          (:dismiss (+ (rect-y tb) (* 0.5 (rect-h tb)))))))
-               (setf (rect-x (bounds handle)) (- px 8)
-                     (rect-y (bounds handle)) (- py 8))))))
+               (setf (rect-x (bounds handle)) (- px (rect-x tb) 8)
+                     (rect-y (bounds handle)) (- py (rect-y tb) 8))))))
 
 (defun halo-for (morph)
   "API entry: show the halo around MORPH."

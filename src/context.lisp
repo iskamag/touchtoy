@@ -19,7 +19,8 @@
   ((name :reader context-name :initarg :name :type keyword)
    (rules :accessor context-rules :initarg :rules :initform nil
           :documentation "Priority-ordered list of rules registered here.")
-   (parent :reader context-parent :initarg :parent :initform nil
+   (doc :accessor context-documentation :initarg :doc :initform nil)
+   (parent :accessor context-parent :initarg :parent :initform nil
            :documentation "Parent context; when active, parent rules also apply."))
   (:documentation "A named rule namespace with an optional parent."))
 
@@ -37,29 +38,28 @@
   (check-type name keyword)
   (setf (gethash name *contexts*) ctx))
 
-(defun ensure-context (name &key parent)
-  "Idempotently get-or-create the context named NAME, optionally with a
-   PARENT context object. Returns the context object."
-  (check-type name keyword)
-  (or (find-context name)
-      (setf (find-context name)
-            (make-instance 'context :name name
-                           :parent (if (context-p parent) parent
-                                       (and parent (find-context parent)))))))
+(defun context-p (c) (typep c 'context))
 
-(defmacro defcontext (name &key parent doc)
-  "Define a context object named NAME (a keyword) and register it.
-   PARENT is a keyword naming an already-defined context. DOC is an
-   optional docstring."
+(defun ensure-context (name &key (parent nil parent-p) (doc nil doc-p))
+  "Get or create a stable context. Redefinition preserves registered rules."
   (check-type name keyword)
-  `(progn
-     (setf (find-context ',name)
-           (make-instance 'context :name ',name
-                          :parent ,(when parent
-                                     `(find-context ',parent))))
-     ,@(when (and doc (stringp doc))
-         `((setf (documentation (find-context ',name) t) ,doc)))
-     (find-context ',name)))
+  (let* ((ctx (or (find-context name)
+                  (setf (find-context name) (make-instance 'context :name name))))
+         (ancestor (when parent-p
+                     (etypecase parent
+                       (null nil)
+                       (context parent)
+                       (keyword (ensure-context parent))))))
+    (when parent-p
+      (when (member ctx (context-lineage ancestor))
+        (error "Context ~S cannot inherit from itself." name))
+      (setf (context-parent ctx) ancestor))
+    (when doc-p (setf (context-documentation ctx) doc))
+    ctx))
+
+(defmacro defcontext (name &key (parent nil parent-p) doc)
+  "Define a named rule namespace, preserving its identity on reload."
+  `(ensure-context ',name ,@(when parent-p `(:parent ',parent)) :doc ,doc))
 
 (defun set-context (c)
   "Make context C active. C is a context object, a keyword name, or NIL
@@ -68,8 +68,6 @@
                    ((context-p c) c)
                    (t (ensure-context c)))))
     (setf *current-context* ctx)))
-
-(defun context-p (c) (typep c 'context))
 
 ;;; Resolve a context-designator (object or keyword) to an object.
 (defun resolve-context (designator)

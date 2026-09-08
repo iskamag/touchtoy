@@ -44,30 +44,22 @@
 ;; GL-MORPH's apply-transforms scales by bounds width/height, which is correct
 ;; for the unit-quad SDF shapes but completely wrong for debug-text's glyph
 ;; vertices (they are already in pixel-like coordinates).  Override here so
-;; text is positioned at the bottom-left of its bounds and scaled to fit.
+;; text uses the same ancestor frame, with glyphs at their natural size.
 ;;
 ;; debug-text draws upward from the origin, so the origin must land at the
 ;; bounds bottom-left in Trial's y-up space.
 (defmethod apply-transforms :around ((m text-morph))
-  (let* ((b (bounds m))
-         (H (let ((ctx (ignore-errors (trial:context trial:+main+))))
-              (if ctx (trial:height ctx) 0.0)))
-         (world (find-world m))
-         (zoom (if world (camera-zoom world) 1.0d0))
-         (cam-x (if world (camera-x world) 0.0d0))
-         (cam-y (if world (camera-y world) 0.0d0))
-         ;; bottom-left of bounds in Trial space
-         (tx (* (- (rect-x b) cam-x) zoom))
-         (ty (- H (* (- (+ (rect-y b) (rect-h b)) cam-y) zoom)))
-         (size (trial:size m))
-         (text-w (vx size))
-         (text-h (vy size))
-         (scale-x (if (> text-w 0) (/ (rect-w b) text-w) 1.0))
-         (scale-y (if (> text-h 0) (/ (rect-h b) text-h) 1.0)))
-    ;; Replace the matrix that gl-morph would have corrupted.
-    (trial:reset-matrix (trial:model-matrix))
-    (trial:translate-by tx ty 0.0 (trial:model-matrix))
-    (trial:scale-by scale-x scale-y 1.0 (trial:model-matrix))))
+  (apply-morph-frame m)
+  ;; Glyph vertices extend upward; put their baseline at the local bottom.
+  ;; Preserve glyph aspect ratio instead of stretching strings to their bounds.
+  (trial:translate-by 0 (slot-value m 'trial::font-size) 0 (model-matrix))
+  (trial:scale-by 1 -1 1 (model-matrix)))
+
+(defmethod text ((m text-morph)) (trial:text m))
+(defmethod (setf text) (value (m text-morph))
+  ;; Avoid rebuilding/uploading a glyph buffer when only another field changed.
+  (unless (equal value (trial:text m)) (setf (trial:text m) value))
+  value)
 
 ;; The VAO is created in shared-initialize but may not be GPU-allocated yet
 ;; when the render loop first sees a dynamically-added text-morph (the shader
