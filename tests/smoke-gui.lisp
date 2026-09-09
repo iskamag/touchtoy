@@ -33,7 +33,9 @@
            (trial:handle (make-instance 'trial:text-entered
              :text "(add-submorph *receiver* (make-instance 'text-morph :text \"live child\" :bounds (make-rect 8 12 140 20)))"
              :replace nil) *world*)
-           (trial:handle (make-instance 'trial:key-press :key :d :modifiers '(:control) :repeat nil) *world*)
+           (let ((session (world-session *world*)))
+             (tt:handle-down session :mouse 250 590 0)
+             (tt:handle-up session :mouse 450 590 100000))
            (assert (null (evaluation-condition (first (code-evaluations code)))))))
         (2
          (assert (= 1 (length (submorphs (smoke-subject main)))))
@@ -53,12 +55,13 @@
         (6
          (close-tool (smoke-browser main))
          (close-tool (smoke-source main))
-         (setf (rect-x (bounds (smoke-inspector main))) 330
-               (rect-y (bounds (smoke-inspector main))) 75)
+         (setf (rect-x (bounds (smoke-inspector main))) 180
+               (rect-y (bounds (smoke-inspector main))) 36)
          (focus-morph *world* (smoke-inspector main))
          (let ((code (inspector-editor (smoke-inspector main))))
            (setf (text code) "(setf (rect-w *receiver*) 160)")
-           (evaluate-code code)
+           (focus-morph *world* code)
+           (dispatch-from-gestures *world* (list (make-instance 'tt:line :direction :e)) nil)
            (assert (= 160 (rect-w (bounds (smoke-subject main)))))))
         (8 (assert-text-loaded (smoke-inspector main)))
         (10
@@ -66,7 +69,7 @@
            (uiop:run-program (list "import" "-window" "root" (uiop:getenv "TOUCHTOY_SMOKE_IMAGE")))))
         (12
          (setf *smoke-complete* t)
-         (format t "~&GUI smoke passed: source, live results, nested rendering, inspector, method replacement.~%")
+         (format t "~&GUI smoke passed: gesture commands, proportional text, live results, nested rendering, inspector, method replacement.~%")
          (trial:quit (trial:context main)))))))
 (trial:launch 'smoke-main :try-touchpad nil :target-framerate 10)
 (uiop:quit (if *smoke-complete* 0 1))

@@ -16,21 +16,30 @@
   (:default-initargs :fill (vec 0.045 0.075 0.10 0.97)))
 (defmethod gesture-context ((m tool-morph)) :morphic-tools)
 
-(define-shader-entity command-morph (gl-background-morph)
-  ((action :initarg :action :reader command-action))
-  (:default-initargs :fill (vec 0.12 0.23 0.28 0.95)))
-(defmethod handle ((m command-morph) (event activation-event))
-  (funcall (command-action m)))
+(defgeneric tool-action (morph action)
+  (:documentation "Execute a tool's local gesture production, bubbling through ownership.")
+  (:method ((m morph-mixin) action)
+    (when (owner m) (tool-action (owner m) action))))
+(defmethod tool-action ((m tool-morph) action)
+  (when (eq action :close) (close-tool m)))
 
-(defun tool-label (string x y width &optional (height 20))
-  (make-instance 'text-morph :text string :font-size 14
+(defun tool-label (string x y width &optional (height 30) (size 22))
+  (make-instance 'text-morph :text (fitting-text string width size) :font-size size
     :bounds (make-rect x y width height)))
+(defun tool-guide (parent string y)
+  (add-submorph parent (tool-label string 20 y (- (rect-w (bounds parent)) 40) 27 19)))
+(defun containing-tool (morph)
+  (loop for node = morph then (owner node) while node
+        when (typep node 'tool-morph) return node))
 
-(defun tool-command (parent label x y width action)
-  (let ((command (make-instance 'command-morph :action action
-                   :bounds (make-rect x y width 24))))
-    (add-submorph command (tool-label label 5 3 (- width 10)))
-    (add-submorph parent command)))
+(defun clear-tool-view (tool retained)
+  "Keep focus attached when replacing a tool's labels and rows."
+  (let* ((world (find-world tool))
+         (selected (and world (world-selected world)))
+         (branch (loop for node = selected then (owner node) while node
+                       when (eq (owner node) tool) return node)))
+    (when (and branch (not (member branch retained))) (focus-morph world tool)))
+  (dolist (child (copy-list (submorphs tool))) (remove-submorph tool child)))
 
 (defun object-summary (object &optional (limit 64))
   "Bounded display only. Tools retain OBJECT itself separately."
@@ -48,7 +57,7 @@
   (when world
     (unless (owner tool)
       (setf (rect-x (bounds tool)) (+ (camera-x world) (/ 150 (camera-zoom world)))
-            (rect-y (bounds tool)) (+ (camera-y world) (/ 60 (camera-zoom world)))))
+            (rect-y (bounds tool)) (+ (camera-y world) (/ 36 (camera-zoom world)))))
     (add-submorph world tool)
     (focus-morph world tool))
   tool)
@@ -66,5 +75,34 @@
     (when (and *world* pos)
       (multiple-value-bind (x y) (screen->world *world* (first pos) (second pos))
         (let ((target (frontmost-at *world* x y)))
-          (when (and target (eq :morphic-tools (gesture-context target)))
+          (when (and target (containing-tool target))
             (handle target (make-instance 'activation-event :position (vec x y)))))))))
+
+;;; These productions belong to tools, not to the shell's canvas vocabulary.
+;;; Commands use focus, so their strokes need not land on a small on-screen target.
+(defmacro tool-gesture (name context pattern action)
+  `(tt:defrule ,name ,context ,pattern (&rest gestures)
+     (declare (ignore gestures))
+     (when *selected* (tool-action *selected* ,action))))
+(tt:defcontext :morphic-source :parent :morphic-tools)
+(tt:defcontext :morphic-inspector :parent :morphic-tools)
+(tt:defcontext :morphic-methods :parent :morphic-tools)
+(tool-gesture close-tool-gesture :morphic-tools (:circle (:line :direction :w)) :close)
+(tool-gesture source-do :morphic-source ((:line :direction :e)) :do)
+(tool-gesture source-inspect :morphic-source ((:line :direction :n)) :inspect)
+(tool-gesture source-print :morphic-source ((:line :direction :s)) :print)
+(tool-gesture source-accept :morphic-source (:circle (:line :direction :e)) :accept)
+(tool-gesture source-receiver :morphic-source (:circle (:line :direction :n)) :receiver)
+(tool-gesture source-record :morphic-source (:circle (:line :direction :s)) :record)
+(tool-gesture inspector-previous :morphic-inspector ((:line :direction :n)) :previous)
+(tool-gesture inspector-next :morphic-inspector ((:line :direction :s)) :next)
+(tool-gesture inspector-follow :morphic-inspector ((:line :direction :e)) :follow)
+(tool-gesture inspector-back :morphic-inspector ((:line :direction :w)) :back)
+(tool-gesture inspector-edit :morphic-inspector (:circle (:line :direction :e)) :edit)
+(tool-gesture inspector-store :morphic-inspector (:circle (:line :direction :s)) :store)
+(tool-gesture inspector-methods :morphic-inspector (:circle (:line :direction :n)) :methods)
+(tool-gesture method-previous :morphic-methods ((:line :direction :n)) :previous)
+(tool-gesture method-next :morphic-methods ((:line :direction :s)) :next)
+(tool-gesture method-read :morphic-methods ((:line :direction :e)) :read)
+(tool-gesture method-accept :morphic-methods (:circle (:line :direction :e)) :accept)
+(tool-gesture method-receiver :morphic-methods (:circle (:line :direction :n)) :receiver)

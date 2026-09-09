@@ -48,17 +48,33 @@ receiver even when focus changes. For example:
 Source remains in the morph after evaluation. **Record** exposes all returned
 values, output, the receiver, and any condition as live objects.
 
-The keyboard editing fallback supports multiline text, arrows, Home/End,
-Shift-selection, Ctrl-A, Backspace/Delete, and Enter for a newline. Ctrl-D/P/I
-invoke Do/Print/Inspect. Tap a source location to place its caret; focus a tool
-first using release-aim, then tap its controls.
+Tools show a gesture guide instead of button bars. Focus a tool using release-aim,
+then draw on the canvas: arrows below mean directional strokes; `○→` means a
+circle followed promptly by a rightward stroke. Commands act on the focused tool,
+without aiming at a control. Focus its source region to use the source grammar.
+
+| Focus | Strokes | Circle followed by a stroke |
+|-------|---------|-----------------------------|
+| Source | → Do it · ↑ Inspect it · ↓ Print it | → Accept/store (where supported) · ↑ receiver · ↓ evaluation record |
+| Inspector | ↑/↓ choose field · → follow · ← back | → edit field · ↓ store · ↑ methods |
+| Method list | ↑/↓ choose method · → read source | → accept replacement · ↑ receiver |
+
+`○←` closes the containing tool in every tool context. Field and method selection
+crosses pages automatically. Rows also accept optional taps across their full
+width and are 48 world units high.
+
+Text uses proportional Adwaita Sans, including source. Carets, selections and
+tap placement use the same glyph metrics as rendering. The keyboard editing
+fallback supports multiline text, arrows, Home/End, Shift-selection, Ctrl-A,
+Backspace/Delete, and Enter for a newline. Ctrl-D/P/I invoke Do/Print/Inspect;
+Ctrl-S accepts edited methods or stores edited fields.
 
 **F2** inspects the focused morph. Select a field and **Follow** to explore the
 referenced object; **Back** returns to the original object. Cons cells, arrays,
 hash tables, structures, conditions and CLOS slots are inspectable. **Edit**
 binds the current field value as `*value*`; **Store** evaluates the source and
 writes its result into the live field. Source in the inspector binds `*receiver*`
-to the inspected object. Field values refresh four times per second; **Refresh** rebuilds the field list.
+to the inspected object. Field values refresh four times per second.
 
 **Methods** / **F3** lists methods on the object's class and superclasses. Select
 a method, edit its defining form, and **Accept** (Ctrl-S) to replace it in the
@@ -67,7 +83,7 @@ source is recovered from checkout files; generated methods may have no editable
 source. Accepted source is retained in memory. These operations do not save an
 image or rewrite source files automatically.
 
-The inspector, source editor, results, commands and method browser are themselves
+The inspector, source editor, results, guides and method browser are themselves
 morphs. You can focus and inspect them too.
 
 ## Gesture library and tests
@@ -85,9 +101,11 @@ scripts/test --morphic
 scripts/test-gui         # isolated Xvfb, one CPU, 10 FPS, 30-second deadline
 ```
 
-The GUI check exercises source evaluation, adding a composed morph during
+The GUI check exercises source gestures, proportional text, adding a composed morph during
 rendering, inspecting its bounds, and replacing a method on an existing object.
 Set `TOUCHTOY_SMOKE_IMAGE=/tmp/touchtoy.png` to capture its final view.
+The shared font atlas is bundled; [font notes](morphic/fonts/README.md) describe
+coverage, licensing and its optional offline rebuild.
 
 Still unfinished: the full Squeak TableLayout port, richer text input and editing,
 interactive debugger/restarts, image-level persistence, and the glass rendering

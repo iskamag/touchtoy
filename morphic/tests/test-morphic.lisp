@@ -410,14 +410,14 @@
     (is (= 1 hits))
     (dismiss-halo)))
 
-(test tool-command-uses-local-grammar
+(test source-command-uses-focus-without-a-button-target
   (let* ((*world* (test-world)) (*selected* nil)
          (target (make-instance 'morph)) (listener (open-listener target))
          (code (listener-editor listener)))
     (setf (text code) "(setf (rect-w (bounds *receiver*)) 77)")
     (let ((session (world-session *world*)))
-      (touchtoy:handle-down session :mouse 178 105 0)
-      (touchtoy:handle-up session :mouse 178 105 10000))
+      (touchtoy:handle-down session :mouse 250 590 0)
+      (touchtoy:handle-up session :mouse 450 590 100000))
     (is (= 77 (rect-w (bounds target))))
     (is (= 1 (length (code-evaluations code))))
     (is (string= "(setf (rect-w (bounds *receiver*)) 77)" (text code)))
@@ -476,8 +476,46 @@
          (inspector (make-instance 'inspector-morph :target array)))
     (is (= 10000 (object-field-count array)))
     (is (= 8 (length (object-fields array :start 9000 :limit 8))))
-    (setf (touchtoy-morphic::inspector-page inspector) 1249)
+    (setf (touchtoy-morphic::inspector-page inspector) 2499)
     (build-inspector inspector)
-    (is (= 8 (length (touchtoy-morphic::inspector-rows inspector))))
+    (is (= 4 (length (touchtoy-morphic::inspector-rows inspector))))
     (is (some (lambda (row) (= 9999 (slot-editor-slot-name row)))
               (touchtoy-morphic::inspector-rows inspector)))))
+
+(test proportional-type-and-caret-use-the-same-metrics
+  (is (> (touchtoy-morphic::text-width "WWW") (* 2 (touchtoy-morphic::text-width "iii"))))
+  (let* ((code (make-instance 'code-morph :text "Wiii"))
+         (x (touchtoy-morphic::text-width "W")))
+    (select-code code 1 1)
+    (is (≈ x (rect-x (bounds (touchtoy-morphic::code-caret code)))))
+    (handle code (make-instance 'activation-event :position (vec (+ x 1) 12)))
+    (is (= 1 (touchtoy-morphic::code-point code)))))
+
+(test focused-inspector-gestures-navigate-and-edit-without-tapping-rows
+  (let* ((*world* (test-world)) (*selected* nil)
+         (array (vector :a :b :c :d (list :nested)))
+         (inspector (inspect-morph array)))
+    (focus-morph *world* (first (submorphs (first (touchtoy-morphic::inspector-rows inspector)))))
+    (dotimes (i 4)
+      (touchtoy-morphic::dispatch-from-gestures *world* (list (make-instance 'touchtoy:line :direction :s)) nil))
+    (is (eq inspector (world-selected *world*)))
+    (is (= 4 (touchtoy-morphic::inspector-index inspector)))
+    (is (= 1 (touchtoy-morphic::inspector-page inspector)))
+    (touchtoy-morphic::dispatch-from-gestures *world* (list (make-instance 'touchtoy:line :direction :e)) nil)
+    (is (eq (aref array 4) (inspector-target inspector)))
+    (touchtoy-morphic::dispatch-from-gestures *world* (list (make-instance 'touchtoy:line :direction :w)) nil)
+    (is (eq array (inspector-target inspector)))
+    (touchtoy-morphic::dispatch-from-gestures *world* (list (make-instance 'touchtoy:circle)) nil)
+    (touchtoy-morphic::dispatch-from-gestures *world* (list (make-instance 'touchtoy:line :direction :e)) nil)
+    (is (typep (world-selected *world*) 'code-morph))
+    (setf (text (world-selected *world*)) ":changed")
+    (touchtoy-morphic::dispatch-from-gestures *world*
+      (list (make-instance 'touchtoy:circle) (make-instance 'touchtoy:line :direction :e)) nil)
+    (is (eq :changed (aref array 0)))
+    (dismiss-halo)))
+
+(test new-tool-gestures-do-not-become-canvas-bindings
+  (let ((*world* (test-world)) (*selected* nil))
+    (touchtoy-morphic::dispatch-from-gestures *world*
+      (list (make-instance 'touchtoy:circle) (make-instance 'touchtoy:line :direction :e)) nil)
+    (is (null (submorphs *world*)))))

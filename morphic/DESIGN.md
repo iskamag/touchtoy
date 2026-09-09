@@ -26,6 +26,17 @@ release-aim focus, live pan/pinch, and modifier-release ownership of captures.
 Tool grammar is local to the tools. VSync and a 60 FPS pacing fallback are the
 normal rendering policy; automated rendering tests run at 10 FPS.
 
+Tool actions use focused, contextual gesture productions with visible guides,
+without button bars. Source uses directional Do/Inspect/Print strokes; inspector
+and method lists use directional navigation. Circle sequences expose secondary
+actions. These rules belong only to tool contexts, leaving ordinary canvas
+grammars free. List rows also offer broad, optional tap targets.
+
+Text currently uses proportional Adwaita Sans from one shared, offline-generated
+coverage atlas. Source caret, selection and hit-testing use its glyph advances
+and kerning. This replaces the ASCII debug font; full shaping and MSDF remain
+future work.
+
 The full TableLayout port in Appendix A remains unfinished. Tool placement is
 currently explicit, and must not be mistaken for that port. Live source and
 object references are retained in memory; image persistence and debugger/restart
@@ -172,7 +183,7 @@ route to the rule engine under the `:morphic` context.
 - **Visual quality = the modern-CSS aesthetic ambition** (the *look*,
   not the cascade). Concretely: gradient fills (linear/radial), drop
   shadows (an SDF distance-based glow), stroke + fill, opacity,
-  rounded corners (have), smooth type (ASCII now → MSDF later). All
+  rounded corners (have), smooth type (coverage atlas now → MSDF later). All
   morph *style* slots.
 - **Inspector / listener / halo** — built from morphs (the squeaky
   rule), opened via the system/object corners. Inspector explores live fields; listener retains editable source and

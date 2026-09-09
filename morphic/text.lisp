@@ -1,72 +1,123 @@
 (in-package #:touchtoy-morphic)
 
-;;; ============================================================
-;;; text-morph — a string rendered as a morph, via Trial's built-in
-;;; ASCII bitmap font (the trial:ascii asset + print-ascii-text VAO
-;;; baking that debug-text uses). We subclass debug-text for the font
-;;; machinery and GL-MORPH so the morph's BOUNDS positions it through
-;;; the standard apply-transforms pipeline.
-;;;
-;;; CUT 1 SCOPE: ASCII, monospace 9x17 glyphs (the trial:ascii atlas).
-;;; The slot shape is forward-compatible with an MSDF/Unicode upgrade
-;;; later (FONT-SIZE, FOREGROUND, the string). ASCII is fine for labels
-;;; / inspector / transcript while the system is being built.
-;;; ============================================================
+;;; One shared, pre-rasterized proportional font atlas. Glyph metrics are used
+;;; by both the renderer and editing/hit-testing. No font baking in the frame loop.
+(defvar *sans-data* nil)
+(defvar *sans-glyphs* (make-hash-table))
+(defvar *sans-kerning* (make-hash-table :test 'equal))
+(defvar *sans-texture* nil)
 
-(define-shader-entity text-morph (trial:debug-text gl-morph)
-  ()
-  (:default-initargs :bounds (make-rect 0 0 100 20)
-                     :foreground (vec 1 1 1 1))
-  (:documentation "A string of text. CUT 1: ASCII bitmap glyphs (9x17) via
-  the trial:ascii asset. Inherits TEXT/FONT-SIZE/FOREGROUND/BACKGROUND from
-  debug-text; the morph's BOUNDS position it through apply-transforms."))
+(defun ensure-sans-metrics ()
+  (unless *sans-data*
+    (with-open-file (stream (asdf:system-relative-pathname :touchtoy-morphic "fonts/sans.sexp"))
+      (let ((*read-eval* nil)) (setf *sans-data* (read stream))))
+    (dolist (glyph (getf *sans-data* :glyphs)) (setf (gethash (first glyph) *sans-glyphs*) (rest glyph)))
+    (dolist (pair (getf *sans-data* :kerning))
+      (setf (gethash (cons (first pair) (second pair)) *sans-kerning*) (third pair))))
+  *sans-data*)
+(defun sans-texture ()
+  (ensure-sans-metrics)
+  (or *sans-texture*
+      (setf *sans-texture*
+        (let ((data (with-open-file (stream (asdf:system-relative-pathname :touchtoy-morphic "fonts/sans.raw")
+                                            :element-type '(unsigned-byte 8))
+                      (let ((bytes (make-array (file-length stream) :element-type '(unsigned-byte 8))))
+                        (read-sequence bytes stream) bytes))))
+          (make-instance 'trial:texture :width (getf *sans-data* :width) :height (getf *sans-data* :height)
+            :internal-format :r8 :pixel-format :red :pixel-type :unsigned-byte :pixel-data data
+            :min-filter :linear :mag-filter :linear :wrapping :clamp-to-edge)))))
+(defun sans-glyph (char)
+  (ensure-sans-metrics)
+  (gethash (char-code char) *sans-glyphs* (gethash #xfffd *sans-glyphs*)))
+(defun glyph-kerning (previous char size)
+  (if previous (* (/ size 64.0) (gethash (cons (char-code previous) (char-code char)) *sans-kerning* 0)) 0))
+(defun text-positions (string &optional (size 22))
+  "Cumulative proportional advances; character i begins at boundary i."
+  (ensure-sans-metrics)
+  (let ((positions (make-array (1+ (length string)) :initial-element 0.0)) (x 0.0) (previous nil))
+    (loop for char across string for i from 0 do
+      (incf x (glyph-kerning previous char size))
+      (setf (aref positions i) x)
+      (incf x (* (/ size 64.0) (seventh (sans-glyph char))))
+      (setf (aref positions (1+ i)) x previous char))
+    positions))
+(defun text-width (string &optional (size 22))
+  (let ((positions (text-positions string size))) (aref positions (1- (length positions)))))
+(defun text-index-at-x (string x &optional (size 22))
+  (let ((positions (text-positions string size)))
+    (or (loop for i below (length string)
+              when (< x (/ (+ (aref positions i) (aref positions (1+ i))) 2)) return i)
+        (length string))))
+(defun fitting-text (string width &optional (size 22))
+  (if (<= (text-width string size) width) string
+      (let ((positions (text-positions string size)) (room (- width (text-width "…" size))))
+        (concatenate 'string (subseq string 0 (max 0 (1- (or (position-if (lambda (x) (> x room)) positions) (1+ (length string)))))) "…"))))
 
-;; debug-text is a located-entity, so Trial's own transformed-entity path
-;; would also try to position it from its LOCATION slot. Our GL-MORPH
-;; apply-transforms already drives the model-matrix from BOUNDS, so neutral
-;; the location (keep it at origin; GL-MORPH's translate is what matters).
-(defmethod shared-initialize :after ((m text-morph) slots &key)
-  (declare (ignore slots))
-  ;; build the glyph VAO + bake the current text (debug-text lazily does
-  ;; this in its own shared-initialize when vertex-array is unbound).
-  (unless (slot-boundp m 'trial::vertex-array)
-    (setf (trial:text m) (trial:text m))))
+(define-shader-entity text-morph (vertex-entity textured-entity gl-morph)
+  ((texture :initform (sans-texture))
+   (text :initarg :text :initform "" :accessor text)
+   (font-size :initarg :font-size :initform 22 :accessor font-size)
+   (foreground :initarg :foreground :initform (vec 0.92 0.96 0.98 1) :accessor foreground)
+   (background :initarg :background :initform (vec 0 0 0 0) :accessor background))
+  (:inhibit-shaders (textured-entity :fragment-shader))
+  (:default-initargs :bounds (make-rect 0 0 400 30)))
 
-(defmethod paint-on ((m text-morph) (c canvas))
-  ;; font-size isn't exported by trial; read the slot directly for the
-  ;; (backend-neutral) recording canvas. The live GL path uses debug-text's
-  ;; own font-size handling.
-  (let ((b (bounds m)))
-    (fill-text c (rect-x b) (rect-y b) (trial:text m)
-               :fill (trial:foreground m)
-               :font-size (slot-value m 'trial::font-size))))
-
-;; GL-MORPH's apply-transforms scales by bounds width/height, which is correct
-;; for the unit-quad SDF shapes but completely wrong for debug-text's glyph
-;; vertices (they are already in pixel-like coordinates).  Override here so
-;; text uses the same ancestor frame, with glyphs at their natural size.
-;;
-;; debug-text draws upward from the origin, so the origin must land at the
-;; bounds bottom-left in Trial's y-up space.
-(defmethod apply-transforms :around ((m text-morph))
-  (apply-morph-frame m)
-  ;; Glyph vertices extend upward; put their baseline at the local bottom.
-  ;; Preserve glyph aspect ratio instead of stretching strings to their bounds.
-  (trial:translate-by 0 (slot-value m 'trial::font-size) 0 (model-matrix))
-  (trial:scale-by 1 -1 1 (model-matrix)))
-
-(defmethod text ((m text-morph)) (trial:text m))
-(defmethod (setf text) (value (m text-morph))
-  ;; Avoid rebuilding/uploading a glyph buffer when only another field changed.
-  (unless (equal value (trial:text m)) (setf (trial:text m) value))
-  value)
-
-;; The VAO is created in shared-initialize but may not be GPU-allocated yet
-;; when the render loop first sees a dynamically-added text-morph (the shader
-;; program is cached, so standalone-shader-entity thinks we're ready, but the
-;; per-instance vertex-array still needs staging).  Skip rendering until it's
-;; allocated.
+(defun rebuild-text (m)
+  (ensure-sans-metrics)
+  (when (slot-boundp m 'trial:vertex-array)
+    (let* ((vao (trial:vertex-array m)) (vbo (caar (trial:bindings vao)))
+           (array (trial:buffer-data vbo)) (size (font-size m)) (scale (/ size 64.0))
+           (x 0.0) (y (* scale (getf *sans-data* :ascent))) (previous nil) (i 0)
+           (aw (getf *sans-data* :width)) (ah (getf *sans-data* :height)))
+      (adjust-array array (* 30 (length (text m))))
+      (labels ((vertex (x y u v)
+                 (dolist (n (list x y 0 u v)) (setf (aref array i) (float n 0.0)) (incf i)))
+               (quad (left top right bottom u0 v0 u1 v1)
+                 (vertex left top u0 v0) (vertex left bottom u0 v1) (vertex right bottom u1 v1)
+                 (vertex right bottom u1 v1) (vertex right top u1 v0) (vertex left top u0 v0)))
+        (loop for char across (text m) do
+          (if (char= char #\Newline)
+              (setf x 0.0 y (+ y (* size 1.4)) previous nil)
+              (destructuring-bind (gx gy w h left top advance) (sans-glyph char)
+                (incf x (glyph-kerning previous char size))
+                (let* ((x0 (+ x (* left scale))) (y0 (+ y (* top scale)))
+                       (x1 (+ x0 (* w scale))) (y1 (+ y0 (* h scale)))
+                       (cx0 (max 0 x0)) (cy0 (max 0 y0))
+                       (cx1 (min (rect-w (bounds m)) x1)) (cy1 (min (rect-h (bounds m)) y1)))
+                  (when (and (< cx0 cx1) (< cy0 cy1))
+                    (quad cx0 cy0 cx1 cy1
+                          (/ (+ gx (/ (- cx0 x0) scale)) aw) (/ (+ gy (/ (- cy0 y0) scale)) ah)
+                          (/ (+ gx (/ (- cx1 x0) scale)) aw) (/ (+ gy (/ (- cy1 y0) scale)) ah))))
+                (incf x (* advance scale)) (setf previous char)))))
+      (setf (trial:size vao) (/ i 5))
+      (when (trial:allocated-p vao) (trial:resize-buffer-data vbo (* 4 (length array)) :data array))))
+  m)
+(defmethod initialize-instance :after ((m text-morph) &key)
+  (let* ((array (make-array 0 :element-type 'single-float :adjustable t))
+         (vbo (make-instance 'trial:vertex-buffer :buffer-data array)))
+    (setf (trial:vertex-array m)
+          (make-instance 'trial:vertex-array :bindings `((,vbo :size 3 :offset 0 :stride 20 :index 0)
+                                                        (,vbo :size 2 :offset 12 :stride 20 :index 2)))))
+  (rebuild-text m))
+(defmethod (setf text) :around (value (m text-morph))
+  (unless (equal value (text m)) (call-next-method) (rebuild-text m)) value)
+(defmethod (setf font-size) :after (value (m text-morph)) (declare (ignore value)) (rebuild-text m))
+(defmethod (setf bounds) :after (value (m text-morph)) (declare (ignore value)) (rebuild-text m))
+(defmethod trial:text ((m text-morph)) (text m))
+(defmethod (setf trial:text) (value (m text-morph)) (setf (text m) value))
+(defmethod apply-transforms :around ((m text-morph)) (apply-morph-frame m))
+(defmethod update-uniforms :after ((m text-morph) program)
+  (setf (uniform program "foreground") (foreground m)
+        (uniform program "background") (background m)))
+(define-class-shader (text-morph :fragment-shader)
+  "in vec2 uv;
+   out vec4 color;
+   uniform sampler2D texture_image;
+   uniform vec4 foreground;
+   uniform vec4 background;
+   void main(){ color = mix(background, foreground, texture(texture_image, uv).r); }")
 (defmethod render ((m text-morph) (program shader-program))
-  (when (and (slot-boundp m 'trial::vertex-array)
-             (trial:allocated-p (trial:vertex-array m)))
-    (call-next-method)))
+  (when (trial:allocated-p (trial:vertex-array m)) (call-next-method)))
+(defmethod paint-on ((m text-morph) (c canvas))
+  (fill-text c (rect-x (bounds m)) (rect-y (bounds m)) (text m)
+             :fill (foreground m) :font-size (font-size m)))
