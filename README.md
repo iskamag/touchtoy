@@ -23,8 +23,10 @@ load Quicklisp, then from this checkout:
 Rendering uses VSync with a 60 FPS pacing fallback. Trial launch arguments can
 override `:target-framerate`. Touchpad access requires access to `/dev/input/eventN`.
 
-- Hold two contacts on the modifier edge and aim with a canvas contact; release
-  to focus a morph. Mouse fallback: **Alt + release**.
+- Hold two contacts on the modifier edge and flick with a canvas contact; release
+  to focus the window in that direction. A flick with no movement cancels; moving
+  the modifier hand to the system corner makes focus walk that way, easing the
+  camera. Mouse fallback: **Alt + release**.
 - Two canvas contacts in that mode pan and pinch-zoom; three use a larger scale.
   **Alt + wheel** is the mouse zoom fallback.
 - The system corner's circle/half-scratch opens source on the focused object;
@@ -48,10 +50,11 @@ receiver even when focus changes. For example:
 Source remains in the morph after evaluation. **Record** exposes all returned
 values, output, the receiver, and any condition as live objects.
 
-Tools show a gesture guide instead of button bars. Focus a tool using release-aim,
-then draw on the canvas: arrows below mean directional strokes; `○→` means a
-circle followed promptly by a rightward stroke. Commands act on the focused tool,
-without aiming at a control. Focus its source region to use the source grammar.
+Tools show a gesture guide instead of button bars. Focus a tool by flicking
+toward it, then draw on the canvas: arrows below mean directional strokes; `○→`
+means a circle followed promptly by a rightward stroke. Commands act on the
+focused tool, without pointing at a control. Focus its source region to use the
+source grammar.
 
 | Focus | Strokes | Circle followed by a stroke |
 |-------|---------|-----------------------------|

@@ -18,6 +18,11 @@
    :context '(:version (3 3) :profile :core :vsync :on
                        :title "touchtoy-morphic" :width 960 :height 600)))
 
+;;; The demo panels are windows: directional focus can navigate between them
+;;; and any opened tool. Decorative labels are not windows.
+(define-shader-entity panel-morph (rectangle-morph) ()
+  (:default-initargs :window t))
+
 (defmethod setup-scene ((main morphic-main) scene)
   ;; Repair Trial's event pools (stale FASL issue — class redefinition
   ;; fires required-slot initforms for pooled instances).
@@ -33,11 +38,11 @@
                                       :touchpad-grab (main-touchpad-grab main)
                                       :bounds (make-rect 0 0 (trial:width (trial:context main))
                                                              (trial:height (trial:context main)))))
-         (panel1 (make-instance 'rectangle-morph
+         (panel1 (make-instance 'panel-morph
                                 :bounds (make-rect 120 140 260 180)
                                 :fill (vec 0.6 0.8 0.9 0.10)
                                 :corner-radius 0.12))
-         (panel2 (make-instance 'rectangle-morph
+         (panel2 (make-instance 'panel-morph
                                 :bounds (make-rect 440 200 200 200)
                                 :fill (vec 0.5 0.75 0.85 0.10)
                                 :corner-radius 0.5))
@@ -51,7 +56,7 @@
     (setf (main-world main) world)
     (setf *world* world)
     (format t "~&touchtoy-morphic cut-2 shell ready.~%")
-    (format t "~&Alt + release aims focus. F1: source on focus; F2: inspect; F3: methods.~%"))
+    (format t "~&Hold Alt, flick, release to focus a window. F1: source on focus; F2: inspect; F3: methods.~%"))
   scene)
 
 (defun launch (&rest args)

@@ -22,9 +22,9 @@ ordinary compositions in the same morph tree. `gesture-context` is inherited
 through ownership; no application registration or lifecycle container is needed.
 
 The current shell uses `defmode` and device summaries, separate corner grammars,
-release-aim focus, live pan/pinch, and modifier-release ownership of captures.
-Tool grammar is local to the tools. VSync and a 60 FPS pacing fallback are the
-normal rendering policy; automated rendering tests run at 10 FPS.
+directional focus (below), live pan/pinch, and modifier-release ownership of
+captures. Tool grammar is local to the tools. VSync and a 60 FPS pacing fallback
+are the normal rendering policy; automated rendering tests run at 10 FPS.
 
 Tool actions use focused, contextual gesture productions with visible guides,
 without button bars. Source uses directional Do/Inspect/Print strokes; inspector
@@ -118,9 +118,9 @@ driven by finger count + zone, evaluated every tick from live captures
 | **Corner-system** | 1 at SW | 0 | Commands scoped to the world. 1F `circle half-scratch` = listener/dismiss. |
 | **Corner-object** | 1 at NW | 0 | Commands scoped to the focused morph. 1F `circle half-scratch` = inspect. |
 | **Canvas** | 2 on left edge | 0 | Mode entry. No canvas action; awaiting primary hand. |
-| **Focus** | 2 on left edge | +1 | Aim with canvas finger; **release** selects the morph under it → back to Normal with focus. |
-| **Movement** | 2 on left edge | +2 | Fine camera pan + zoom from centroid delta. Live per-frame. |
-| **Macro** | 2 on left edge | +3 | Macro camera pan + zoom (larger scale, zoomed out). Live per-frame. |
+| **Focus** | 2 on left edge | +1 | Directional focus: flick the canvas finger; the window in that direction previews; release commits. Live highlight. |
+| **Movement** | 2 on left edge | +2 | Camera **pan only** (centroid delta); live per-frame, no zoom. |
+| **Macro** | 2 on left edge | +3 | Camera pan **and zoom** (centroid delta + finger spread), larger scale. |
 
 ### Transitions
 
@@ -130,7 +130,7 @@ driven by finger count + zone, evaluated every tick from live captures
 - Within Canvas, add/lift canvas fingers to swap Focus ↔ Movement ↔
   Macro.
 - **Cat (stub):** edge fingers lift while canvas finger(s) still held →
-  focus the morph under the canvas hover → transition to Normal.
+  commit the current directional preview → transition to Normal.
 - **Corner-system / Corner-object:** 1F in SW or NW zone (checked
   *before* the edge band — corners are a subset of the left edge).
 - **Keyboard fallback:** holding Alt (or a configurable modifier key)
@@ -139,11 +139,51 @@ driven by finger count + zone, evaluated every tick from live captures
 
 ### Focus model
 
-**Release-aim.** The primary hand aims at an object with 1 canvas
-finger (Focus state); *releasing* selects that object.  At most one
-morph is focused at a time; the focused morph gets the halo and is the
-target of Corner-object commands.  This is the only selection
-mechanism — the old cut-1 mapping of `dot→focus` is withdrawn (see §4).
+**Directional focus.** The laptop touchpad has no cursor: absolute
+pointing ("aim at the object under the finger") is impossible, because a
+relative device cannot place a visible pointer and a release takes the
+contact away exactly when the commit happens. Selection is therefore
+*directional*, not positional — a flick with the modifier held, the way
+a radial/console menu works.
+
+While Focus is active (the modifier hand holds two contacts; one canvas
+finger is the stick):
+
+- **Every candidate window shows its halo; the focused one glows.** The
+  halo is a hollow **rim** (four edge bars plus a small inspect grip and a
+  dismiss grip), so it frames a window without covering its centre.
+- The **anchor** is the centre of the last committed window. When there
+  is no window focus (or the last focus was a tool/child), the anchor is
+  the **centre of the screen**.
+- The canvas finger's **deflection from the anchor** picks the
+  candidate whose centre lies closest in that direction. The anchor is
+  fixed for the whole gesture; moving the finger only **previews**
+  (moves the glow) and never walks focus. Release commits the glowing
+  window.
+- A **dot** (deflection below the deadzone) means **keep the current
+  focus** — it never clears it. The flick direction is measured from the
+  finger's own press point, independent of the anchor, so a stationary
+  finger is always a dot.
+- **Cat transition:** if the modifier contacts lift while the canvas
+  finger is still down, the preview is committed at that instant.
+- **Walk:** moving the modifier contact(s) into the **bottom-left
+  (system) corner** switches focus from preview to a continuous **walk
+  in the flick direction** (repeatedly advancing to the next candidate
+  that way), with the camera **easing** to follow the focused window.
+  This is the "focus walks with the camera" mode; it is a
+  modifier-zone sub-behaviour of Focus, not a separate state.
+
+Candidate windows are a designated class (currently `tool-morph`, plus
+any morph that opts in as a window), not every hittable morph, so
+decorative shapes and child rows are never focus targets. `*selected*`
+remains the *committed* focus; the preview is a separate, non-committed
+highlight that the renderer draws.
+
+The older "release-aim" wording above (aim with the finger, select the
+morph *under* it) was wrong for this device and is withdrawn: there is
+no cursor to aim with. The `dot→focus`, `line→move`, `scratch→dismiss`
+mapping is likewise withdrawn — selection is the directional flick and
+the edge-switch, which live outside the canvas-primitive vocabulary.
 
 ## 4. Shell vs. application — the gesture-language boundary  [decided]
 
@@ -161,7 +201,7 @@ gesture. Apps are built *on* the gesture language; the shell is built
 
 So a canvas `dot` is not "the shell selects a morph" — it's whatever
 the focused app says a `dot` means. The shell's selection/focus
-mechanism is the *release-aim* gesture (§3) and the edge-switch, which
+mechanism is the *directional flick* (§3) and the edge-switch, which
 live outside the canvas-primitive vocabulary. The earlier table that
 mapped `dot→focus`, `line→move`, `scratch→dismiss`, etc. was wrong:
 it hogged the app's primitives on shell housekeeping. **Withdrawn
@@ -228,15 +268,18 @@ Prioritised by functional impact:
   gesture).
 - **Edge/corner zone detection** — narrow left edge band (~12 % width),
   bottom-left and top-left corners, mirrored for lefties.
-- **Release-aim focus model** — 1 canvas finger in Focus mode positions
-  a cursor; release selects.
+- **Directional focus model** — 1 canvas finger in Focus mode flicks a
+  direction from the focused window's centre (or the screen centre); the
+  candidate that way previews with a live glow, and release commits. A
+  dot cancels; the system corner makes focus walk with the camera.
 - **Dispatch boundary (§4)** enforced — `dispatch-from-gestures` routes
   canvas sigils to the rule engine only; no inline shell interception.
   Corner gestures route to shell productions via `defrule`.
 - **Keyboard fallback** — Alt key synthesises the 2-edge-finger state
   (Canvas mode) for mouse-path development.
-- **Cat transition** — edge fingers lift while canvas still held.
-  Stubbed: transitions to Normal with focus on the hovered morph.
+- **Cat transition** — edge fingers lift while canvas still held:
+  commits the current directional preview and transitions to Normal.
+- **Quit** — Esc, or Ctrl-Q, exits the application.
 
 ### Phase 2 — River + touch response
 
@@ -451,11 +494,11 @@ method. `install-laptop-modes` registers 7 `tt:defmode` declarations:
 `corner-system`, `corner-object`, `focus`, `movement`, `macro`, `canvas`,
 `normal`. Each tick calls `classify-fingers` → `build-summary` →
 `tt:update-modes` + `tt:run-mode-live`. The device model (`laptop-device`)
-controls zone detection via its `zone-layout`. Focus lift detection (release-
-aim) still runs in the tick, but the camera/centroid tracking lives in the
-mode `:live` hooks. `dispatch-from-gestures` routes resolved sigils to the
-rule engine except in live modes (focus/movement/macro/canvas) where they
-are consumed by the shell.
+controls zone detection via its `zone-layout`. Directional focus begins on
+entry to Focus and ends (commit or cancel) on exit; the camera/centroid
+tracking lives in the mode `:live` hooks. `dispatch-from-gestures` routes
+resolved sigils to the rule engine except in live modes
+(focus/movement/macro/canvas) where they are consumed by the shell.
 
 **`listener.lisp`** — Three harnesses (`eval-in-world`, `eval-listener`,
 `eval-code-morph`) collapsed into one `eval-forms` helper with keyword

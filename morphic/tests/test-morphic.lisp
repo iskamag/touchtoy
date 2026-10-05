@@ -14,7 +14,8 @@
   (:shadow #:run)  ; fiveam also exports run
   (:import-from #:org.shirakumo.fraf.math #:vec #:vec3 #:vx #:vy #:vz)
   (:import-from #:touchtoy-morphic #:build-inspector
-                #:slot-editor-slot-name #:slot-editor-target)
+                #:slot-editor-slot-name #:slot-editor-target
+                #:panel-morph #:*focus-preview* #:halo-for)
   (:export #:run #:run-tests))
 
 (in-package #:touchtoy-morphic-tests)
@@ -307,13 +308,16 @@
         (is (≈ lx 5)) (is (≈ ly 5))))))
 
 
-(test transparent-halo-does-not-hide-handles
+(test halo-is-non-interactive-chrome
+  ;; The halo is pure chrome: it must not intercept input at all, and must
+  ;; not cover the target's centre. (Selection is by flicking, not tapping.)
   (let* ((root (make-instance 'morph :bounds (make-rect 0 0 500 500)))
          (target (make-instance 'morph :bounds (make-rect 100 100 100 100))))
     (add-submorph root target)
     (let ((halo (halo-for target)))
-      (is (typep (frontmost-at root 100 100) 'handle-morph))
-      (is (eq target (frontmost-at root 120 120)))
+      (is (eq target (frontmost-at root 120 120)))       ; centre: the target
+      (is (eq target (frontmost-at root 100 120)))       ; on the rim: still the target
+      (is (eq target (frontmost-at root 150 100)))       ; top rim, no grip
       (dismiss-halo halo))))
 
 (test source-evaluates-against-live-receiver
@@ -397,22 +401,160 @@
       (is (eq (find-package :touchtoy-morphic) package)))))
 
 (defun test-world () (make-instance 'world-morph :try-touchpad nil))
-(test quick-release-focus-and-canvas-ownership
+(test directional-focus-commits-the-flicked-window
   (let* ((*world* (test-world)) (*selected* nil)
-         (target (make-instance 'morph :bounds (make-rect 200 100 150 100)))
-         (session (world-session *world*)) (hits 0))
-    (add-submorph *world* target)
-    (touchtoy:register-rule 'ordinary-dot :morphic '(:dot)
-      (lambda (g) (declare (ignore g)) (incf hits)))
+         (session (world-session *world*))
+         (left (make-instance 'panel-morph :bounds (make-rect 100 200 120 120)))
+         (right (make-instance 'panel-morph :bounds (make-rect 640 200 120 120))))
+    (add-submorph *world* left)
+    (add-submorph *world* right)
+    ;; Modifier held (Alt): one canvas contact at screen centre, flicked right
+    ;; of the screen centre anchor, commits the window to the right.
     (setf (touchtoy-morphic::world-modifier-held *world*) t)
-    (touchtoy:handle-down session :mouse 250 150 0)
-    (touchtoy:handle-up session :mouse 250 150 10000)
-    (is (eq target (world-selected *world*)))
-    (is (zerop hits))
+    (touchtoy:handle-down session :a 480 300 0)
+    (touchtoy:handle-move session :a 600 300 10000)
+    (is (eq right *focus-preview*))
+    (is (null (world-selected *world*)))      ; preview does not commit
+    (touchtoy:handle-up session :a 600 300 20000)
+    (is (eq right (world-selected *world*)))
+    ;; A dot cancels: the committed focus is unchanged.
+    (touchtoy:handle-down session :a 480 300 30000)
+    (touchtoy:handle-up session :a 480 300 40000)
+    (is (eq right (world-selected *world*)))
+    (dismiss-halo)))
+
+(test focus-anchor-is-the-focused-window-centre
+  (let* ((*world* (test-world)) (*selected* nil)
+         (session (world-session *world*))
+         (left (make-instance 'panel-morph :bounds (make-rect 100 200 120 120)))
+         (right (make-instance 'panel-morph :bounds (make-rect 640 200 120 120))))
+    (add-submorph *world* left)
+    (add-submorph *world* right)
+    (focus-morph *world* left)
+    (setf (touchtoy-morphic::world-modifier-held *world*) t)
+    ;; Flick right of LEFT's centre (~160,260): the anchor is the focused
+    ;; window, not the screen centre, so RIGHT (640+) is picked.
+    (touchtoy:handle-down session :a 260 260 0)
+    (touchtoy:handle-move session :a 500 260 10000)
+    (is (eq right *focus-preview*))
+    (touchtoy:handle-up session :a 500 260 20000)
+    (is (eq right (world-selected *world*)))
+    (dismiss-halo)))
+
+(test pick-directional-window-scores-angle-then-distance
+  (let* ((near (make-instance 'panel-morph))
+         (far (make-instance 'panel-morph))
+         (off (make-instance 'panel-morph))
+         (behind (make-instance 'panel-morph)))
+    ;; Directly right but far, 40° off but near, and one behind the flick.
+    (let ((candidates (list (cons far (list 1000.0d0 0.0d0))
+                            (cons off (list 76.6d0 64.3d0))
+                            (cons behind (list -500.0d0 0.0d0)))))
+      ;; Straight right: FAR (on-axis) beats OFF (40° off) despite the distance.
+      (is (eq far (touchtoy-morphic::pick-directional-window
+                   0.0d0 0.0d0 1.0d0 0.0d0 candidates)))
+      ;; NE: OFF (45°) is now the on-axis choice.
+      (is (eq off (touchtoy-morphic::pick-directional-window
+                   0.0d0 0.0d0 0.7071d0 0.7071d0 candidates)))
+      ;; Left: BEHIND is the only candidate that way.
+      (is (eq behind (touchtoy-morphic::pick-directional-window
+                      0.0d0 0.0d0 -1.0d0 0.0d0 candidates))))
+    ;; An empty candidate set, and one whose only candidate is behind the
+    ;; flick (outside the cone), both return NIL.
+    (is (null (touchtoy-morphic::pick-directional-window 0.0d0 0.0d0 1.0d0 0.0d0 nil)))
+    (is (null (touchtoy-morphic::pick-directional-window
+               0.0d0 0.0d0 1.0d0 0.0d0 (list (cons near (list -100.0d0 0.0d0))))))))
+
+(test directional-focus-only-window-morphs-are-focus-candidates
+  (let* ((world (test-world))
+         (panel (make-instance 'panel-morph :bounds (make-rect 0 0 50 50)))
+         (plain (make-instance 'rectangle-morph :bounds (make-rect 0 0 50 50)))
+         (label (make-instance 'text-morph :text "hi" :bounds (make-rect 0 0 50 20))))
+    (add-submorph world panel) (add-submorph world plain) (add-submorph world label)
+    (is (equal (list panel) (touchtoy-morphic::focus-windows world)))))
+
+(test cat-transition-commits-the-preview
+  (let* ((*world* (test-world)) (*selected* nil)
+         (session (world-session *world*))
+         (left (make-instance 'panel-morph :bounds (make-rect 100 200 120 120)))
+         (right (make-instance 'panel-morph :bounds (make-rect 640 200 120 120))))
+    (add-submorph *world* left)
+    (add-submorph *world* right)
+    (setf (touchtoy-morphic::world-modifier-held *world*) t)
+    (touchtoy:handle-down session :a 480 300 0)
+    (touchtoy:handle-move session :a 600 300 10000)
+    (is (eq right *focus-preview*))
+    ;; The modifier hand lifts while the flicking finger is still down.
     (setf (touchtoy-morphic::world-modifier-held *world*) nil)
-    (touchtoy:handle-down session :mouse 950 300 20000)
-    (touchtoy:handle-up session :mouse 950 300 30000)
-    (is (= 1 hits))
+    (touchtoy:handle-up session :a 600 300 20000)
+    (is (eq right (world-selected *world*)))
+    (dismiss-halo)))
+
+(test dot-keeps-the-current-focus-and-ghosts-are-cleaned-up
+  (let* ((*world* (test-world)) (*selected* nil)
+         (session (world-session *world*))
+         (left (make-instance 'panel-morph :bounds (make-rect 100 200 120 120)))
+         (right (make-instance 'panel-morph :bounds (make-rect 640 200 120 120))))
+    (add-submorph *world* left)
+    (add-submorph *world* right)
+    (focus-morph *world* left)
+    (setf (touchtoy-morphic::world-modifier-held *world*) t)
+    ;; A dot (no movement): focus must stay on LEFT, and no ghost halos may
+    ;; be left behind in the tree.
+    (touchtoy:handle-down session :a 480 300 0)
+    (touchtoy:handle-up session :a 480 300 1000)
+    (is (eq left (world-selected *world*)))
+    (is (null touchtoy-morphic::*ghost-halos*))
+    (dismiss-halo)))
+
+(test focus-uses-the-last-window-anchor-not-the-stale-selection
+  (let* ((*world* (test-world)) (*selected* nil)
+         (session (world-session *world*))
+         (left (make-instance 'panel-morph :bounds (make-rect 100 200 120 120)))
+         (right (make-instance 'panel-morph :bounds (make-rect 640 200 120 120))))
+    (add-submorph *world* left)
+    (add-submorph *world* right)
+    ;; Left is the committed window; a tool/child has been selected on top of
+    ;; it (a non-window). The next flick must anchor on LEFT, not the tool, so
+    ;; a rightward flick still reaches RIGHT.
+    (focus-morph *world* left)
+    (let ((tool (make-instance 'touchtoy-morphic::tool-morph :bounds (make-rect 0 0 10 10))))
+      (add-submorph *world* tool)
+      (focus-morph *world* tool)
+      (setf (touchtoy-morphic::world-modifier-held *world*) t)
+      (touchtoy:handle-down session :a 260 260 0)
+      (touchtoy:handle-move session :a 560 260 10000)
+      (is (eq right *focus-preview*))
+      (touchtoy:handle-up session :a 560 260 20000)
+      (is (eq right (world-selected *world*))))
+    (dismiss-halo)))
+
+(test halo-rim-frames-without-covering-the-centre
+  (let* ((root (make-instance 'morph :bounds (make-rect 0 0 500 500)))
+         (target (make-instance 'morph :bounds (make-rect 100 100 100 100))))
+    (add-submorph root target)
+    (let* ((halo (halo-for target))
+           (centre (frontmost-at root 150 150))
+           (rim (frontmost-at root 130 100)))   ; top rim
+      ;; The rim is pure chrome: hittable nowhere, centre still the target.
+      (is (eq target centre))
+      (is (eq target rim))
+      (dismiss-halo))))
+
+(test walk-focus-advances-and-eases-the-camera
+  (let* ((world (test-world))
+         (left (make-instance 'panel-morph :bounds (make-rect 100 200 120 120)))
+         (right (make-instance 'panel-morph :bounds (make-rect 640 200 120 120))))
+    (add-submorph world left)
+    (add-submorph world right)
+    (focus-morph world left)
+    (let ((before (camera-x world)))
+      (touchtoy-morphic::walk-focus world 1.0d0 0.0d0)
+      (is (eq right (world-selected world)))
+      ;; The camera eases toward the window: it moves, but not all the way in
+      ;; one step (a glide, not a jump).
+      (is (> (camera-x world) before))
+      (is (< (camera-x world) 220.0d0)))
     (dismiss-halo)))
 
 (test shell-corners-do-not-consume-canvas-language
@@ -456,17 +598,28 @@
     (is (eq :normal (touchtoy-morphic::world-gesture-mode *world*)))
     (dismiss-halo)))
 
-(test movement-pinches-and-mirrored-corners
+(test movement-pans-without-zoom-and-macro-zooms
   (let* ((world (test-world)) (session (world-session world)))
     (setf (touchtoy-morphic::world-modifier-held world) t)
+    ;; Two canvas fingers: Movement. It pans but must NOT zoom.
     (touchtoy:handle-down session :a 300 300 0)
     (touchtoy:handle-down session :b 500 300 0)
     (touchtoy:handle-move session :b 600 300 10000)
     (is (eq :movement (touchtoy-morphic::world-gesture-mode world)))
+    (is (= 1 (camera-zoom world)))
+    (is (/= 0 (camera-x world)))
+    (touchtoy-morphic::cancel-world-input world)
+    ;; Three canvas fingers: Macro. It zooms.
+    (setf (touchtoy-morphic::world-modifier-held world) t)
+    (touchtoy:handle-down session :a 300 300 20000)
+    (touchtoy:handle-down session :b 500 300 20000)
+    (touchtoy:handle-down session :c 700 300 20000)
+    (touchtoy:handle-move session :c 900 300 30000)
+    (is (eq :macro (touchtoy-morphic::world-gesture-mode world)))
     (is (> (camera-zoom world) 1))
     (touchtoy-morphic::cancel-world-input world)
     (setf (touchtoy-morphic::world-mirror-edges world) t)
-    (touchtoy:handle-down session :a 955 595 20000)
+    (touchtoy:handle-down session :a 955 595 40000)
     (is (eq :corner-system (touchtoy-morphic::world-gesture-mode world)))
     (touchtoy-morphic::cancel-world-input world)))
 

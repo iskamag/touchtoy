@@ -13,7 +13,7 @@
   ((delta :initarg :delta :reader scroll-delta)))
 
 (define-shader-entity tool-morph (gl-background-morph) ()
-  (:default-initargs :fill (vec 0.045 0.075 0.10 0.97)))
+  (:default-initargs :fill (vec 0.045 0.075 0.10 0.97) :window t))
 (defmethod gesture-context ((m tool-morph)) :morphic-tools)
 
 (defgeneric tool-action (morph action)
@@ -33,12 +33,14 @@
         when (typep node 'tool-morph) return node))
 
 (defun clear-tool-view (tool retained)
-  "Keep focus attached when replacing a tool's labels and rows."
+  "Keep focus attached when replacing a tool's labels and rows. If the focus
+   was a descendant being replaced, move it up to the tool itself."
   (let* ((world (find-world tool))
          (selected (and world (world-selected world)))
          (branch (loop for node = selected then (owner node) while node
                        when (eq (owner node) tool) return node)))
-    (when (and branch (not (member branch retained))) (focus-morph world tool)))
+    (when (and branch (not (member branch retained)))
+      (focus-morph world tool)))
   (dolist (child (copy-list (submorphs tool))) (remove-submorph tool child)))
 
 (defun object-summary (object &optional (limit 64))

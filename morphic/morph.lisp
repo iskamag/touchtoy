@@ -27,7 +27,11 @@
 (defvar *world* nil
   "The active world-morph, bound while the world runs. Listener/REPL use it.")
 (defvar *selected* nil
-  "The morph the halo currently wraps (or nil).")
+  "The morph the halo currently wraps (or nil). This is the COMMITTED focus.")
+(defvar *focus-preview* nil
+  "The window currently previewed by directional focus, before release commits
+it. Distinct from *selected* so the renderer can show the glow following the
+flick while the committed focus stays put.")
 
 (defclass morph-event () ())
 (defclass pointer-event (morph-event)
@@ -50,6 +54,7 @@
    (submorphs :accessor submorphs :initform nil)
    (transform :accessor morph-transform :initarg :transform :initform (identity-transform))
    (dirty-p   :accessor dirty-p  :initform t)
+   (window    :initarg :window :initform nil :accessor morph-window)
    (%local-hit-cache :accessor %local-hit-cache :initform nil))
   (:documentation "The morph capability: bounds + tree + transform + dirty flag."))
 
@@ -120,6 +125,12 @@
   should not intercept pointer events.")
   (:method ((m morph-mixin)) t))
 
+(defgeneric window-morph-p (morph)
+  (:documentation "Is MORPH a directional-focus candidate? Directional focus
+  must not offer every hittable morph (labels, rows, handles); only morphs that
+  opt in with :WINDOW T (or override this) qualify.")
+  (:method ((m morph-mixin)) (morph-window m)))
+
 (defun point-in-morph (morph x y)
   "Map a point in the owner's coordinates into MORPH's local coordinates."
   (transform-point-into (morph-transform morph)
@@ -181,25 +192,6 @@
   MORPH's local space). Default: leave submorphs' bounds alone (they're
   positioned manually). Layout morphs override to stack/flow their children.")
   (:method ((m morph-mixin) (available rect)) (declare (ignore available)) (values)))
-
-;;; Convenience pointer-event handlers — override these in subclasses
-;;; instead of dispatching on event types. They default to bubbling.
-(defgeneric pointer-enter (morph) (:method ((m morph-mixin)) (values)))
-(defgeneric pointer-leave (morph) (:method ((m morph-mixin)) (values)))
-(defgeneric pointer-down (morph event)
-  (:method ((m morph-mixin) (event pointer-event))
-    (when (owner m) (pointer-down (owner m) event))))
-(defgeneric pointer-move (morph event)
-  (:method ((m morph-mixin) (event pointer-event))
-    (when (owner m) (pointer-move (owner m) event))))
-(defgeneric pointer-up (morph event)
-  (:method ((m morph-mixin) (event pointer-event))
-    (when (owner m) (pointer-up (owner m) event))))
-
-(defmethod handle :before ((m morph-mixin) (event pointer-event))
-  ;; Route the convenient pointer-* hooks, but only on the actual target.
-  ;; (Bubbling for unhandled events happens in the explicit HANDLE methods above.)
-  nil)
 
 ;;; --- the morph root (pure-CL; Trial join is in world.lisp) --
 

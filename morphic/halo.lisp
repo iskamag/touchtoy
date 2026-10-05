@@ -1,132 +1,120 @@
 (in-package #:touchtoy-morphic)
 
 ;;; ============================================================
-;;; Halo — the Squeak-style direct-manipulation ring, built ENTIRELY
-;;; from morphs. The halo is itself a morph; its handles are morphs.
-;;; There is no special edit mode in the renderer: handles are just
-;;; morphs that catch pointer events and mutate the target's bounds/
-;;; transform/owner. This is what makes the system lively.
+;;; Halo — the Squeak-style focus ring, built ENTIRELY from morphs.
 ;;;
-;;; A halo wraps a TARGET morph: it sits over the target in the tree
-;;; (added to the target's owner) and positions its handles around the
-;;; target's bounds each frame. Each handle is a small ellipse-morph
-;;; whose HANDLE method does the grab/resize/rotate/inspect action.
+;;; The halo is a hollow RIM: four thin bars along the target's edges,
+;;; so it frames the object without ever covering its centre. It is
+;;; pure chrome — non-interactive, non-hittable. In the directional
+;;; model you select by flicking, never by tapping a control, so the
+;;; rim only marks the focused window (bright) and the focus
+;;; candidates during a gesture (dim ghosts).
 ;;; ============================================================
 
 (defvar *halo-active* nil "The current halo-morph, if any, on the world.")
-(defvar *halo-drag-handle* nil
-  "The handle-morph currently being dragged (mouse path), or nil.")
+(defvar *ghost-halos* nil "Dim halos on the non-focused focus candidates.")
 
 (defclass halo-morph (background-morph)
   ((target :initarg :target :accessor halo-target)
-   (handles :accessor halo-handles :initform nil))
+   (ghost :initarg :ghost :initform nil :accessor halo-ghost)
+   (bars :initform nil :accessor halo-bars))
   (:default-initargs :bounds (make-rect 0 0 0 0))
-  (:documentation "A Squeak-style halo around a target morph. Made of handles
-  that are themselves morphs. Invoke via SHOW-HALO-FOR; remove via DISMISS-HALO."))
+  (:documentation "A rim around a target morph: four edge bars, hollow so it
+  frames the object instead of covering it. Invoke via SHOW-HALO-FOR; remove
+  via DISMISS-HALO. GHOST halos mark directional-focus candidates."))
 
-;; The halo background itself is transparent and must not steal clicks;
-;; its handles remain fully hittable.
+;; The rim is chrome and must not steal input; nothing in the directional
+;; model taps it, so it is entirely non-hittable.
 (defmethod hittable-p ((h halo-morph)) nil)
 
-(define-shader-entity handle-morph (ellipse-morph)
-  ((role :initarg :role :accessor handle-role)
-   (halo :initarg :halo :accessor handle-halo))
-  (:default-initargs :bounds (make-rect 0 0 16 16)
-                     :fill (vec 0.9 0.9 0.2 1.0))
-  (:documentation "A single halo handle. ROLE is one of :move :resize :rotate
-  :inspect :dismiss."))
+(define-shader-entity halo-bar (gl-background-morph)
+  ()
+  (:documentation "A thin rim segment of a halo; renders as a filled rect."))
 
-(defmethod pointer-down ((h handle-morph) (event pointer-event))
-  "Mouse path: a handle press starts a drag of that handle (the world's
-  pointer-move then drives %HALO-DRAG until pointer-up). Inspect/dismiss
-  act immediately."
-  (let* ((halo (handle-halo h))
-         (target (halo-target halo))
-         (role (handle-role h)))
-    (case role
-      (:dismiss (dismiss-halo))
-      (:inspect (inspect-morph target))
-      ((:move :resize :rotate)
-       (setf *halo-drag-handle* h)))))
+(defmethod hittable-p ((b halo-bar)) nil)
+
+(defun halo-ink (dim)
+  "Rim color for a full or a dimmed (ghost) halo."
+  (if dim (vec 0.30 0.45 0.47 0.55) (vec 0.45 0.92 0.82 0.95)))
+
+(defun set-halo-dim (halo dim)
+  "Recolor HALO's rim between the dim ghost and the bright focus style."
+  (setf (halo-ghost halo) dim)
+  (let ((ink (halo-ink dim)))
+    (dolist (bar (halo-bars halo)) (setf (fill (cdr bar)) ink))))
+
+(defun make-halo (target &key dim)
+  "Build a rim halo around TARGET. DIM is the ghost style used for the
+   non-focused candidates during directional focus."
+  (let ((halo (make-instance 'halo-morph :target target :ghost dim))
+        (ink (halo-ink dim)))
+    (setf (fill halo) (vec 0 0 0 0))   ; halo itself is transparent
+    (dolist (name '(:bar-top :bar-bottom :bar-left :bar-right))
+      (let ((bar (make-instance 'halo-bar :fill ink)))
+        (push (cons name bar) (halo-bars halo))
+        (add-submorph halo bar)))
+    halo))
 
 (defun show-halo-for (target-morph)
   "Wrap TARGET-MORPH in a halo. The halo is added to TARGET-MORPH's owner so
   it shares the target's coord space. Returns the halo."
   (dismiss-halo)
   (let* ((owner (or (owner target-morph) target-morph))
-         (halo (make-instance 'halo-morph :target target-morph)))
-    (setf (fill halo) (vec 0 0 0 0))   ; halo itself is transparent
-    (dolist (role '(:move :resize :rotate :inspect :dismiss))
-      (let ((h (make-instance 'handle-morph :role role :halo halo)))
-        (push h (halo-handles halo))
-        (add-submorph halo h)))
+         (halo (make-halo target-morph)))
     (add-submorph owner halo)
     (setf *halo-active* halo)
     (position-halo halo)
     halo))
+
+(defun show-ghost-halo-for (target-morph)
+  "A dim halo marking TARGET as a directional-focus candidate. Not the
+   committed focus; only marks the candidate set."
+  (let* ((owner (or (owner target-morph) target-morph))
+         (halo (make-halo target-morph :dim t)))
+    (add-submorph owner halo)
+    (position-halo halo)
+    (push (cons target-morph halo) *ghost-halos*)
+    halo))
+
+(defun ghost-halo-for (target-morph)
+  (cdr (assoc target-morph *ghost-halos*)))
+
+(defun drop-ghost-halo (target-morph)
+  (let ((entry (assoc target-morph *ghost-halos*)))
+    (when entry
+      (remove-from-owner (cdr entry))
+      (setf *ghost-halos* (delete entry *ghost-halos*)))))
+
+(defun dismiss-ghost-halos ()
+  (dolist (entry *ghost-halos*) (remove-from-owner (cdr entry)))
+  (setf *ghost-halos* nil))
 
 (defun dismiss-halo (&optional (halo *halo-active*))
   "Remove the active halo (if any) from the tree."
   (when halo
     (remove-from-owner halo)
     (when (eq *halo-active* halo)
-      (setf *halo-active* nil
-            *halo-drag-handle* nil))))
+      (setf *halo-active* nil))))
 
 (defun position-halo (halo)
-  "Place the halo's handles around the target's current bounds. Call after
-  the target moves/resizes/rotates so the halo tracks it."
+  "Lay the rim bars along the target's edges."
   (let* ((target (halo-target halo))
-         (tb (bounds target)))
+         (tb (bounds target))
+         (w (rect-w tb)) (h (rect-h tb))
+         (thickness 3.0))
     (setf (bounds halo) (copy-rect tb))
-    (loop for handle in (halo-handles halo)
-          for role = (handle-role handle)
-          do (let ((px (ecase role
-                         (:move (rect-x tb))
-                         (:resize (rect-right tb))
-                         (:rotate (rect-right tb))
-                         (:inspect (rect-x tb))
-                         (:dismiss (+ (rect-x tb) (* 0.5 (rect-w tb))))))
-                   (py (ecase role
-                         (:move (rect-y tb))
-                         (:rotate (rect-y tb))
-                         (:resize (rect-bottom tb))
-                         (:inspect (rect-bottom tb))
-                         (:dismiss (+ (rect-y tb) (* 0.5 (rect-h tb)))))))
-               (setf (rect-x (bounds handle)) (- px (rect-x tb) 8)
-                     (rect-y (bounds handle)) (- py (rect-y tb) 8))))))
+    (flet ((place (bar bx by bw bh) (setf (bounds bar) (make-rect bx by bw bh))))
+      (dolist (entry (halo-bars halo))
+        (destructuring-bind (name . bar) entry
+          (ecase name
+            (:bar-top    (place bar 0 0 w thickness))
+            (:bar-bottom (place bar 0 (- h thickness) w thickness))
+            (:bar-left   (place bar 0 0 thickness h))
+            (:bar-right  (place bar (- w thickness) 0 thickness h))))))))
 
 (defun halo-for (morph)
   "API entry: show the halo around MORPH."
   (show-halo-for morph))
-
-(defun %halo-drag (event)
-  "Drive the active halo's drag: move/resize/rotate its target to follow
-  EVENT's position, depending on the dragging handle's role. Called by the
-  world on pointer-move (mouse handle drag) and by dispatch-drag (gesture)."
-  (let ((h *halo-drag-handle*))
-    (when (and h (halo-active-p))
-      (let* ((halo (handle-halo h))
-             (target (halo-target halo))
-             (pos (pointer-event-position event))
-             (b (bounds target)))
-        (case (handle-role h)
-          (:move
-           ;; move the target so its top-left follows the pointer (the world
-           ;; passes absolute positions; we translate to keep the grab offset
-           ;; small — simple follow for cut 1).
-           (setf (rect-x b) (vx pos)
-                 (rect-y b) (vy pos)))
-          (:resize
-           (setf (rect-w b) (max 8.0 (- (vx pos) (rect-x b)))
-                 (rect-h b) (max 8.0 (- (vy pos) (rect-y b)))))
-          (:rotate
-           (let ((cx (+ (rect-x b) (* 0.5 (rect-w b))))
-                 (cy (+ (rect-y b) (* 0.5 (rect-h b)))))
-             (setf (transform-rotate (morph-transform target))
-                   (atan (- (vy pos) cy) (- (vx pos) cx))))))
-        (position-halo halo)
-        (mark-dirty target)))))
 
 (defun halo-active-p ()
   "Is a halo currently shown?"

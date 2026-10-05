@@ -43,7 +43,6 @@
            #:add-submorph #:remove-submorph #:remove-from-owner
            #:frontmost-at #:map-morphs #:map-morphs-including-self
            #:paint-on #:handle #:layout #:step-morph
-           #:pointer-enter #:pointer-leave #:pointer-down #:pointer-move #:pointer-up
            #:halo-for #:dismiss-halo
            #:inspect-morph)
   ;; --- events ---
@@ -56,7 +55,7 @@
            #:polygon-morph #:points
            #:text-morph #:text #:font-size #:foreground #:background
            #:column-layout #:row-layout #:border-morph #:background-morph
-           #:halo-morph #:handle-morph
+           #:halo-morph #:halo-bar
            #:inspector-morph #:slot-editor-morph
            #:build-inspector #:slot-editor-slot-name #:slot-editor-target
            #:transcript-morph #:listener-morph
@@ -69,6 +68,7 @@
            #:sdf-morph #:field #:paint
            #:trace-ray #:smin #:smax)
   (:export #:gesture-context #:world-session #:world-selected #:focus-morph
+           #:window-morph-p #:morph-window #:*focus-preview* #:panel-morph
            #:world-device #:world-modes #:camera-x #:camera-y #:camera-zoom
            #:screen->world #:world->screen #:morph-to-world #:world-to-morph
            #:open-listener #:listener-editor #:listener-receiver #:code-receiver
