@@ -69,6 +69,7 @@
            #:trace-ray #:smin #:smax)
   (:export #:gesture-context #:world-session #:world-selected #:focus-morph
            #:window-morph-p #:morph-window #:*focus-preview* #:panel-morph
+           #:rehome-focus #:nearest-focus-window
            #:world-device #:world-modes #:camera-x #:camera-y #:camera-zoom
            #:screen->world #:world->screen #:morph-to-world #:world-to-morph
            #:open-listener #:listener-editor #:listener-receiver #:code-receiver

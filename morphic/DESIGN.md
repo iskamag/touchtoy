@@ -166,6 +166,10 @@ finger is the stick):
   finger is always a dot.
 - **Cat transition:** if the modifier contacts lift while the canvas
   finger is still down, the preview is committed at that instant.
+- **Closing a window** re-homes focus: to the most recently focused
+  window still open (a focus history), else to the window nearest where
+  the closed one was. Focus is never left dangling on nothing while a
+  window remains.
 - **Walk:** moving the modifier contact(s) into the **bottom-left
   (system) corner** switches focus from preview to a continuous **walk
   in the flick direction** (repeatedly advancing to the next candidate
@@ -279,6 +283,8 @@ Prioritised by functional impact:
   (Canvas mode) for mouse-path development.
 - **Cat transition** — edge fingers lift while canvas still held:
   commits the current directional preview and transitions to Normal.
+- **Close re-homes focus** — closing a window focuses the last-focused
+  window still open, else the nearest window.
 - **Quit** — Esc, or Ctrl-Q, exits the application.
 
 ### Phase 2 — River + touch response

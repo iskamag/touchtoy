@@ -117,6 +117,7 @@
    (mirror-edges :initarg :mirror-edges :initform nil :accessor world-mirror-edges)
    (focus-anchor :initform nil :accessor world-focus-anchor)
    (focus-committed :initform nil :accessor world-focus-committed)
+   (focus-history :initform nil :accessor world-focus-history)
    (previous-summary :initform nil :accessor world-previous-summary)
    (move-centroid :initform nil :accessor world-move-centroid)
    (pinch-last-dist :initform nil :accessor world-pinch-last-dist)
@@ -146,9 +147,37 @@
   (when (world-touchpad world) (tt:close-touchpad (world-touchpad world))))
 
 (defun focus-morph (world morph)
+  "Commit focus to MORPH (or nil). Keeps a most-recently-focused history so
+   closing a window can fall back to what was focused before it."
+  (let ((previous (world-selected world)))
+    (when (and previous (not (eq previous morph)))
+      (pushnew previous (world-focus-history world) :test #'eq))
+    (setf (world-focus-history world)
+          (delete morph (world-focus-history world) :test #'eq)))
   (setf (world-selected world) morph *selected* morph)
   (if morph (show-halo-for morph) (dismiss-halo))
   morph)
+
+(defun nearest-focus-window (world point-x point-y)
+  "The window closest to (POINT-X,POINT-Y) in screen coords, or nil."
+  (let ((best nil) (best-dist nil))
+    (dolist (window (focus-windows world) best)
+      (multiple-value-bind (cx cy) (window-centre-screen world window)
+        (let ((d (sqrt (+ (expt (- cx point-x) 2) (expt (- cy point-y) 2)))))
+          (when (or (null best-dist) (< d best-dist))
+            (setf best window best-dist d)))))))
+
+(defun rehome-focus (world closed)
+  "Pick the next focus after CLOSED is removed: the most recent still-open
+   window from the focus history, else the window nearest CLOSED's centre."
+  (setf (world-focus-history world) (delete closed (world-focus-history world) :test #'eq))
+  (let ((windows (focus-windows world)))
+    (or (find-if (lambda (w) (member w windows)) (world-focus-history world))
+        (let* ((b (bounds closed)) (sx (rect-x b)) (sy (rect-y b)))
+          (multiple-value-bind (x y) (morph-to-world closed (+ sx (* 0.5 (rect-w b)))
+                                                               (+ sy (* 0.5 (rect-h b))))
+            (multiple-value-bind (px py) (world->screen world x y)
+              (nearest-focus-window world px py)))))))
 
 ;;; --- Directional focus -----------------------------------------
 ;;;
@@ -171,11 +200,12 @@
   (loop for m in (submorphs world) when (window-morph-p m) collect m))
 
 (defun window-centre-screen (world window)
-  "Centre of WINDOW's bounds in screen (y-down, top-left) coordinates."
-  (let* ((b (bounds window))
-         (cx (+ (rect-x b) (* 0.5 (rect-w b))))
-         (cy (+ (rect-y b) (* 0.5 (rect-h b)))))
-    (multiple-value-bind (x y) (morph-to-world window cx cy)
+  "Centre of WINDOW's bounds in screen (y-down, top-left) coordinates.
+   MORPH-TO-WORLD already applies WINDOW's own bounds, so the point passed
+   in is the centre in WINDOW-local coords (half its size), not the
+   bounds-relative top-left offset."
+  (let ((b (bounds window)))
+    (multiple-value-bind (x y) (morph-to-world window (* 0.5 (rect-w b)) (* 0.5 (rect-h b)))
       (world->screen world x y))))
 
 (defun focus-anchor-screen (world)

@@ -541,6 +541,53 @@
       (is (eq target rim))
       (dismiss-halo))))
 
+(test window-centre-is-the-true-screen-centre
+  ;; MORPH-TO-WORLD already applies the window's bounds; passing a
+  ;; bounds-relative centre added them twice. Assert the absolute value.
+  (let* ((world (test-world))
+         (panel (make-instance 'panel-morph :bounds (make-rect 100 200 120 120))))
+    (add-submorph world panel)
+    (multiple-value-bind (x y) (touchtoy-morphic::window-centre-screen world panel)
+      (is (= 160 (round x)))
+      (is (= 260 (round y))))))
+
+(test closing-a-window-rehomes-to-the-last-focused-window
+  (let* ((world (test-world))
+         (a (make-instance 'panel-morph :bounds (make-rect 60 240 120 120)))
+         (b (make-instance 'panel-morph :bounds (make-rect 400 240 120 120)))
+         (tool (make-instance 'touchtoy-morphic::tool-morph :bounds (make-rect 760 240 200 200))))
+    (add-submorph world a) (add-submorph world b) (add-submorph world tool)
+    ;; Focus A, then the tool. Closing the tool must return focus to A.
+    (focus-morph world a)
+    (focus-morph world tool)
+    (touchtoy-morphic::close-tool tool)
+    (is (null (owner tool)))
+    (is (eq a (world-selected world)))
+    (dismiss-halo)))
+
+(test closing-a-window-falls-back-to-the-nearest-window
+  (let* ((world (test-world))
+         (far (make-instance 'panel-morph :bounds (make-rect 60 240 120 120)))
+         (near (make-instance 'panel-morph :bounds (make-rect 400 240 120 120)))
+         (tool (make-instance 'touchtoy-morphic::tool-morph :bounds (make-rect 500 260 160 160))))
+    (add-submorph world far) (add-submorph world near) (add-submorph world tool)
+    ;; Nothing in the focus history (the tool was focused from nothing), so
+    ;; closing it picks the window nearest the tool's centre: NEAR.
+    (focus-morph world tool)
+    (touchtoy-morphic::close-tool tool)
+    (is (eq near (world-selected world)))
+    (dismiss-halo)))
+
+(test closing-an-unfocused-window-leaves-focus-alone
+  (let* ((world (test-world))
+         (a (make-instance 'panel-morph :bounds (make-rect 60 240 120 120)))
+         (tool (make-instance 'touchtoy-morphic::tool-morph :bounds (make-rect 760 240 160 160))))
+    (add-submorph world a) (add-submorph world tool)
+    (focus-morph world a)
+    (touchtoy-morphic::close-tool tool)
+    (is (eq a (world-selected world)))
+    (dismiss-halo)))
+
 (test walk-focus-advances-and-eases-the-camera
   (let* ((world (test-world))
          (left (make-instance 'panel-morph :bounds (make-rect 100 200 120 120)))

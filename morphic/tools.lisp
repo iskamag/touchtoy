@@ -65,11 +65,15 @@
   tool)
 
 (defun close-tool (tool)
-  (let ((world (find-world tool)))
-    (when (and world (loop for node = *selected* then (owner node)
-                          while node thereis (eq node tool)))
-      (focus-morph world nil))
-    (remove-from-owner tool)))
+  "Close TOOL. If it held focus, re-home focus to the last-focused window
+   still open, else the window nearest where TOOL was."
+  (let* ((world (find-world tool))
+         (held (and world (loop for node = (world-selected world) then (owner node)
+                                while node thereis (eq node tool)))))
+    (remove-from-owner tool)
+    (when (and world held)
+      (focus-morph world (rehome-focus world tool)))
+    tool))
 
 (tt:defcontext :morphic-tools :parent :morphic)
 (tt:defrule activate-tool :morphic-tools ((g :dot)) (g)
