@@ -230,6 +230,25 @@
 ;;; Inspector builds from a target's slots (self-application)
 ;;; ============================================================
 
+(test clamp-takes-value-first-not-trial-order
+  ;; MORPHIC:CLAMP is (value low high). TRIAL:CLAMP is (low mid high); calling
+  ;; it with value-first silently returns wrong bounds and corrupts every
+  ;; index/page computation (inspector nav, listener line clamp, browser paging).
+  (is (= 4 (touchtoy-morphic::clamp 5 0 4)))
+  (is (= 0 (touchtoy-morphic::clamp -1 0 4)))
+  (is (= 2 (touchtoy-morphic::clamp 2 0 4)))
+  (is (= 0 (touchtoy-morphic::clamp 1 0 0))))
+
+(test inspector-navigates-a-vector-without-erroring
+  ;; Regression: inspecting a vec (a structure-object) and stepping the field
+  ;; selection used to signal "NIL is not of type NUMBER" because (nth (clamp
+  ;; index 0 0) rows) got a bad index from trial's clamp.
+  (let* ((v (vec 1 2 3 4))
+         (inspector (build-inspector (make-instance 'inspector-morph :target v))))
+    (is (= 1 (object-field-count v)))
+    (is (not (null (touchtoy-morphic::inspector-rows inspector))))
+    (is (eq v (inspector-target (progn (touchtoy-morphic::inspector-select-relative inspector 1) inspector))))))
+
 (test inspector-introspects-slots
   (let* ((target (make-instance 'morph :bounds (make-rect 1 2 3 4)))
          (insp (make-instance 'inspector-morph :target target)))

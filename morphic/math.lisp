@@ -17,6 +17,11 @@
 
 (defun df (x) (coerce x 'double-float))
 
+(defun clamp (value low high)
+  "Constrain VALUE to [LOW,HIGH]. Note this is (value low high), NOT Trial's
+   (low mid high); morphic shadowed CLAMP for exactly this reason."
+  (max low (min value high)))
+
 ;;; --- rectangles --------------------------------------------
 
 (defstruct (rect (:constructor %make-rect (x y w h)) (:copier copy-rect))

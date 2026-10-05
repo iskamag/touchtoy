@@ -22,7 +22,11 @@
    ;; COLOR is *not* shadowed: we want (colored-entity's COLOR slot) to be
    ;; the same symbol as Trial's COLOR, so :fill initargs actually tint
    ;; shapes instead of falling back to colored-entity's blue default.
-   (:shadow #:fill #:text #:background #:launch #:transform-matrix)
+   (:shadow #:fill #:text #:background #:launch #:transform-matrix
+            ;; CLAMP collides with TRIAL:CLAMP, which takes (low mid high) — the
+            ;; value as the MIDDLE argument. Our code (and intuition) uses the
+            ;; conventional (value low high). Shadow it and define our own.
+            #:clamp)
   ;; --- math helpers (this package; vec/mat come from Trial's math) ---
   (:export #:make-rect #:rect-x #:rect-y #:rect-w #:rect-h #:rect-right #:rect-bottom
            #:copy-rect #:rect-contains-p #:rect-intersect #:rect-union
