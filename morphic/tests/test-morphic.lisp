@@ -401,6 +401,69 @@
       (is (eq (find-package :touchtoy-morphic) package)))))
 
 (defun test-world () (make-instance 'world-morph :try-touchpad nil))
+
+(test first-multitouch-frame-routes-to-canvas
+  ;; BTN_TOUCH is first in a Linux touch frame, before MT identification.
+  ;; Also cover nonzero slots, where a phantom slot-zero contact could survive.
+  (dolist (slot '(0 2))
+    (let* ((world (test-world)) (session (world-session world))
+           (source (make-instance 'touchtoy::touchpad-source :fd -1 :session session
+                                  :window-w 960 :window-h 600)))
+      (flet ((event (type code value time)
+               (touchtoy::handle-event source type code value 0 time)))
+        (event touchtoy::+ev-key+ touchtoy::+btn-touch+ 1 0)
+        (event touchtoy::+ev-abs+ touchtoy::+abs-mt-slot+ slot 0)
+        (event touchtoy::+ev-abs+ touchtoy::+abs-mt-tracking-id+ 1 0)
+        (event touchtoy::+ev-abs+ touchtoy::+abs-mt-position-x+ 512 0)
+        (event touchtoy::+ev-abs+ touchtoy::+abs-mt-position-y+ 512 0)
+        (event touchtoy::+ev-sync+ touchtoy::+syn-report+ 0 0)
+        (is (= 1 (hash-table-count (touchtoy:active-captures session))))
+        (is (eq :normal (touchtoy-morphic::world-gesture-mode world)))
+        (is (eq :morphic (touchtoy-morphic::dispatch-context world)))
+        (event touchtoy::+ev-key+ touchtoy::+btn-touch+ 0 10000)
+        (event touchtoy::+ev-abs+ touchtoy::+abs-mt-tracking-id+ -1 10000)
+        (event touchtoy::+ev-sync+ touchtoy::+syn-report+ 0 10000)
+        (is (zerop (hash-table-count (touchtoy:active-captures session))))
+        (is (= 1 (length (touchtoy:history session))))))))
+
+(test returning-to-focus-deadzone-stops-walking
+  (let* ((world (test-world)) (session (world-session world))
+         (left (make-instance 'panel-morph :bounds (make-rect 100 200 120 120)))
+         (right (make-instance 'panel-morph :bounds (make-rect 640 200 120 120)))
+         (touchtoy-morphic::*focus-walk-elapsed* 0.0d0))
+    (unwind-protect
+         (progn
+           (add-submorph world left) (add-submorph world right)
+           (focus-morph world left)
+           (touchtoy:handle-down session :mod-a 5 595 0)
+           (touchtoy:handle-down session :mod-b 5 300 0)
+           (touchtoy:handle-down session :canvas 300 300 0)
+           (touchtoy:handle-move session :canvas 400 300 10000)
+           (is (eq right touchtoy-morphic::*focus-preview*))
+           (touchtoy:handle-move session :canvas 300 300 20000)
+           (is (eq left touchtoy-morphic::*focus-preview*))
+           (is (null touchtoy-morphic::*focus-walk-dir*))
+           (setf touchtoy-morphic::*focus-walk-elapsed* 1.0d0)
+           (touchtoy-morphic::update-world-input world)
+           (is (eq left (world-selected world)))
+           (touchtoy:handle-up session :canvas 300 300 30000)
+           (is (eq left (world-selected world))))
+      (touchtoy-morphic::cancel-world-input world)
+      (dismiss-halo))))
+
+(test print-it-preserves-complete-values
+  (let* ((source "(values (make-list 10 :initial-element 1) (make-string 100 :initial-element #\\x) (list (list (list 42))))")
+         (code (make-instance 'code-morph :text source)))
+    (select-code code 0 (length source))
+    (let* ((*print-length* 2) (*print-level* 1)
+           (record (evaluate-code code :action :print))
+           (printed (touchtoy-morphic::selected-code code)))
+      (is (null (evaluation-condition record)))
+      (is (equal (evaluation-values record)
+                 (with-input-from-string (stream printed)
+                   (loop with eof = (gensym) for value = (read stream nil eof)
+                         until (eq value eof) collect value)))))))
+
 (test directional-focus-commits-the-flicked-window
   (let* ((*world* (test-world)) (*selected* nil)
          (session (world-session *world*))

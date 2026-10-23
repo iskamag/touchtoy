@@ -326,10 +326,10 @@
    point (independent of the anchor), and is intersected with a cone from the
    anchor — so the pick is both directional AND spatially sensible."
   (let ((dir (focus-flick-direction)))
+    (setf *focus-walk-dir* dir)
     (if (null dir)
         (setf *focus-preview* (world-focus-committed world))
         (progn
-          (setf *focus-walk-dir* dir)
           (setf *focus-preview*
                 (or (pick-directional-window (first (world-focus-anchor world))
                                              (second (world-focus-anchor world))

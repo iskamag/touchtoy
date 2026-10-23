@@ -182,7 +182,9 @@
        (inspect-morph (or (evaluation-condition record) (first (evaluation-values record)))))
       (:print
        (unless (evaluation-condition record)
-         (let ((printed (format nil " ~{~a~^ ~}" (mapcar #'object-summary (evaluation-values record)))))
+         (let* ((*print-length* nil) (*print-level* nil) (*print-circle* t)
+                (*print-pretty* nil)
+                (printed (format nil " ~{~s~^ ~}" (evaluation-values record))))
            (setf (code-mark code) nil)
            (let ((start (code-point code)))
              (replace-code-selection code printed)
