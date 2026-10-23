@@ -2,6 +2,7 @@
 
 (defvar *shell-modes* nil)
 (defvar *pending-modulator* nil)
+(defvar *camera-input-time* nil "Timestamp of the current input update, in microseconds.")
 
 ;;; Directional focus state. The anchor is fixed for the duration of one
 ;;; focus gesture; the preview (see *focus-preview* in morph.lisp) is the
@@ -121,12 +122,68 @@
    (previous-summary :initform nil :accessor world-previous-summary)
    (move-centroid :initform nil :accessor world-move-centroid)
    (pinch-last-dist :initform nil :accessor world-pinch-last-dist)
+   (pan-momentum :initarg :pan-momentum :initform 0.5d0 :accessor world-pan-momentum
+                 :documentation "Drift amount from 0 (off) to 1 (longest glide); NIL also disables momentum.")
+   (pan-velocity-x :initform 0.0d0 :accessor world-pan-velocity-x)
+   (pan-velocity-y :initform 0.0d0 :accessor world-pan-velocity-y)
+   (pan-samples :initform nil :accessor world-pan-samples)
+   (pan-coasting :initform nil :accessor world-pan-coasting)
    (chord-silence :initform 0 :accessor world-chord-silence)
    (chord-timeout :initform 0.5 :accessor world-chord-timeout)
    (camera-x :initform 0.0d0 :accessor camera-x)
    (camera-y :initform 0.0d0 :accessor camera-y)
    (camera-zoom :initform 1.0d0 :accessor camera-zoom))
   (:default-initargs :bounds (make-rect 0 0 960 600) :fill (vec 0 0 0 0)))
+
+(defun stop-camera-momentum (world)
+  (setf (world-pan-velocity-x world) 0.0d0
+        (world-pan-velocity-y world) 0.0d0
+        (world-pan-samples world) nil
+        (world-pan-coasting world) nil))
+
+;;; Motion model follows DriftWM src/canvas.rs (7ce05ed): an 80 ms
+;;; displacement window and speed-dependent, geometrically spaced coast time.
+;;; https://github.com/malbiruk/driftwm/blob/7ce05ed/src/canvas.rs
+(defun record-pan-sample (world timestamp dx dy)
+  (when timestamp
+    (push (list timestamp dx dy) (world-pan-samples world))
+    (setf (world-pan-samples world)
+          (remove-if (lambda (sample) (> (- timestamp (first sample)) 80000))
+                     (world-pan-samples world))
+          (world-pan-coasting world) nil)))
+
+(defun launch-camera-momentum (world timestamp)
+  ;; A stationary release ages the same window without inventing movement.
+  (when timestamp (record-pan-sample world timestamp 0.0d0 0.0d0))
+  (let* ((samples (world-pan-samples world))
+         (elapsed (and (rest samples)
+                       (/ (- (first (first samples)) (first (car (last samples)))) 1000000.0d0))))
+    (when (and elapsed (> elapsed 0))
+      (setf (world-pan-velocity-x world) (/ (loop for sample in samples sum (second sample)) elapsed)
+            (world-pan-velocity-y world) (/ (loop for sample in samples sum (third sample)) elapsed)
+            (world-pan-coasting world) t))
+    (setf (world-pan-samples world) nil)))
+
+(defun pan-drift-retention (drift speed)
+  (let* ((fling (* 0.05d0 (expt (/ 2.3d0 0.05d0) (clamp drift 0.0d0 1.0d0))))
+         (half-life (* fling (expt 0.28d0 (- 1.0d0 (min 1.0d0 (/ speed 2500.0d0)))))))
+    (min 0.995d0 (expt 0.5d0 (/ 1.0d0 (* 60.0d0 half-life))))))
+
+(defmethod step-morph ((world world-morph) dt)
+  (let ((drift (world-pan-momentum world)))
+    (cond
+      ((or (null drift) (<= drift 0)) (stop-camera-momentum world))
+      ((and (> dt 0) (world-pan-coasting world))
+       (let* ((vx (world-pan-velocity-x world)) (vy (world-pan-velocity-y world))
+              (speed (sqrt (+ (* vx vx) (* vy vy)))))
+         (if (< speed 15.0d0)
+             (stop-camera-momentum world)
+             (let ((decay (expt (pan-drift-retention drift speed) (* dt 60.0d0))))
+               (incf (camera-x world) (* vx dt))
+               (incf (camera-y world) (* vy dt))
+               (setf (world-pan-velocity-x world) (* vx decay)
+                     (world-pan-velocity-y world) (* vy decay))
+               (mark-dirty world))))))))
 (defmethod render ((world world-morph) (program shader-program)) (values))
 (defmethod initialize-instance :after ((world world-morph) &key (try-touchpad t) (touchpad-grab t))
   (setf (world-session world)
@@ -334,6 +391,9 @@
 
 (defun enter-shell-mode (summary name)
   (let ((world (tt:summary-owner summary)))
+    (when (and (member name '(:movement :macro))
+               (not (member (world-gesture-mode world) '(:movement :macro))))
+      (stop-camera-momentum world))
     (setf (world-gesture-mode world) name
           (world-move-centroid world) nil (world-pinch-last-dist world) nil)))
 (defun update-focus (world)
@@ -367,7 +427,16 @@
       (let ((previous (world-move-centroid world))
             (spread (sqrt (/ (loop for (px py) in points sum (+ (expt (- px x) 2) (expt (- py y) 2)))
                              (max 1 (length points))))))
-        (when (and pan previous) (camera-pan world (* gain (- x (first previous))) (* gain (- y (second previous)))))
+        (when pan
+          (if previous
+              (let ((dx (* gain (- x (first previous))))
+                    (dy (* gain (- y (second previous)))))
+                (unless (and (zerop dx) (zerop dy))
+                  (record-pan-sample world *camera-input-time*
+                                     (/ (- dx) (camera-zoom world))
+                                     (/ (- dy) (camera-zoom world))))
+                (camera-pan world dx dy))
+              (record-pan-sample world *camera-input-time* 0.0d0 0.0d0)))
         (when (and zoom (world-pinch-last-dist world) (> (world-pinch-last-dist world) 0) (> spread 0))
           (camera-zoom-to world (expt (/ spread (world-pinch-last-dist world)) gain) x y))
         (setf (world-move-centroid world) (list x y) (world-pinch-last-dist world) spread)))))
@@ -402,8 +471,11 @@
 (setf *shell-modes* (remove-if-not (lambda (m) (member (tt:mode-name m)
   '(normal-mode canvas-mode focus-mode movement-mode macro-mode system-corner-mode object-corner-mode))) tt:*modes*))
 
-(defun update-world-input (world)
-  (let* ((summary (summarize-world world)) (previous (world-previous-summary world))
+(defun update-world-input (world &optional timestamp)
+  ;; Only input events supply timestamps. Device time and rendering time can
+  ;; have different origins; idle rendering must not age device samples.
+  (let* ((*camera-input-time* timestamp)
+         (summary (summarize-world world)) (previous (world-previous-summary world))
          (old-mode (world-gesture-mode world))
          (tt:*modes* (world-modes world)) (tt:*current-mode* (world-mode world)))
     ;; Resolve the directional preview before changing modes. Also supports
@@ -417,6 +489,9 @@
     (tt:update-modes summary)
     (setf (world-mode world) tt:*current-mode*)
     (tt:run-mode-live summary)
+    (when (and previous (plusp (tt:n-canvas previous))
+               (zerop (tt:n-canvas summary)) (world-pan-samples world))
+      (launch-camera-momentum world timestamp))
     ;; Once a capture participates in navigation, its release belongs to the
     ;; shell even if the modifier hand lifts first. Zones themselves stay live.
     (unless (member (world-input-mode world) '(:canvas :focus :movement :macro))
@@ -427,21 +502,22 @@
 
 (defmethod tt:handle-down :before ((session morphic-input-session) finger x y ts)
   (declare (ignore finger x y ts))
+  (stop-camera-momentum (session-world session))
   (when (zerop (hash-table-count (tt:active-captures session)))
     (setf (world-input-mode (session-world session)) :normal)))
 (defmethod tt:handle-down :after ((session morphic-input-session) finger x y ts)
-  (declare (ignore finger ts))
+  (declare (ignore finger x y))
   (let ((world (session-world session)))
     (setf (world-chord-silence world) 0)
-    (update-world-input world)))
+    (update-world-input world ts)))
 (defmethod tt:handle-move :after ((session morphic-input-session) finger x y ts)
-  (declare (ignore finger ts))
-  (update-world-input (session-world session)))
+  (declare (ignore finger x y))
+  (update-world-input (session-world session) ts))
 (defmethod tt:handle-up :around ((session morphic-input-session) finger x y ts)
   ;; Include the actual release position, even when down/up occur between ticks.
   (tt:handle-move session finger x y ts)
   (prog1 (call-next-method)
-    (update-world-input (session-world session))))
+    (update-world-input (session-world session) ts)))
 
 (defun dispatch-context (world)
   (case (world-input-mode world)
@@ -471,6 +547,7 @@
   (declare (ignore g)) (when *selected* (inspect-morph *selected*)))
 
 (defun cancel-world-input (world)
+  (stop-camera-momentum world)
   (dismiss-ghost-halos)
   (clrhash (tt:active-captures (world-session world)))
   (setf (tt:pending-strokes (world-session world)) nil
@@ -489,7 +566,7 @@
           (tt::touchpad-window-h (world-touchpad world)) height)))
 
 (define-handler (world-morph tick) (dt)
-  (map-morphs (lambda (m) (step-morph m dt)) world-morph)
+  (map-morphs-including-self (lambda (m) (step-morph m dt)) world-morph)
   (when (world-touchpad world-morph) (tt:pump-touchpad (world-touchpad world-morph)))
   (tt:maybe-emit (world-session world-morph) (us))
   (incf *focus-walk-elapsed* dt)

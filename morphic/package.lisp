@@ -71,6 +71,7 @@
            #:window-morph-p #:morph-window #:*focus-preview* #:panel-morph
            #:rehome-focus #:nearest-focus-window
            #:world-device #:world-modes #:camera-x #:camera-y #:camera-zoom
+           #:world-pan-momentum
            #:screen->world #:world->screen #:morph-to-world #:world-to-morph
            #:open-listener #:listener-editor #:listener-receiver #:code-receiver
            #:code-package #:code-bindings #:select-code #:evaluate-code #:code-evaluations

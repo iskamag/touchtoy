@@ -36,6 +36,16 @@ override `:target-framerate`. Touchpad access requires access to `/dev/input/eve
   through its owners. Tool controls use their own grammar. Ordinary canvas dots
   and scratches have no shell selection or deletion meaning.
 
+Panning uses DriftWM’s 80 ms velocity window and speed-dependent drag.
+Adjust drift from 0 (off) to 1 (longest glide) on the live world:
+
+```lisp
+(setf (morph:world-pan-momentum morph:*world*) 0.5d0) ; default; larger = longer glide
+(setf (morph:world-pan-momentum morph:*world*) nil)    ; disable (zero also works)
+```
+
+New touches, loss of window focus, and holding still before release stop momentum.
+
 ## Work on live objects
 
 Focus one of the sample shapes and press **F1**. The source surface retains its
