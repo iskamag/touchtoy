@@ -22,22 +22,24 @@
 (defclass input-session ()
   ((active    :reader   active-strokes :initform (make-hash-table))
    (history   :accessor history        :initform nil)
+   (pending :accessor pending-strokes :initform nil)
+   (history-limit :reader history-limit :initarg :history-limit :initform nil)
    (last-gesture :accessor last-gesture :initform nil)
    (on-resolve :reader  on-resolve
                :initarg :on-resolve
                :initform (lambda (tokens mods) (declare (ignore tokens mods))))
    (group-grace :initarg :group-grace :initform 0 :reader group-grace)
    (group-timer :accessor group-timer :initform nil)
-   (width  :initarg :width  :initform nil :reader session-width)
-   (height :initarg :height :initform nil :reader session-height)
+   (width  :initarg :width  :initform nil :accessor session-width)
+   (height :initarg :height :initform nil :accessor session-height)
    (last-modulator-state :accessor last-modulator-state :initform nil)))
 
 (defun make-input-session (&key (on-resolve (lambda (tokens mods)
                                               (declare (ignore tokens mods))))
                                 (group-grace 0)
-                                (width nil) (height nil))
+                                (width nil) (height nil) (history-limit nil))
   (make-instance 'input-session :on-resolve on-resolve :group-grace group-grace
-                                :width width :height height))
+                                :width width :height height :history-limit history-limit))
 
 (defun active-captures (session)
   "Live query: the hash of finger -> stroke currently on the pad. The consumer
@@ -55,27 +57,29 @@
 (defmethod handle-down ((s input-session) finger x y ts)
   (when (group-timer s) (setf (group-timer s) nil))
   (setf (gethash finger (active-strokes s))
-        (make-stroke :points (list (make-point :x (df* x) :y (df* y) :t ts))
+        (make-stroke :points (list (make-point :x (df x) :y (df y) :time ts))
                      :finger finger :start ts :end ts)))
 
 (defmethod handle-move ((s input-session) finger x y ts)
   (let ((st (gethash finger (active-strokes s))))
     (when st
-      (push (make-point :x (df* x) :y (df* y) :t ts) (stroke-points st))
+      (push (make-point :x (df x) :y (df y) :time ts) (stroke-points st))
       (setf (stroke-end st) ts))))
 
 (defmethod handle-up ((s input-session) finger x y ts)
-  (declare (ignore x y))
   (let ((st (gethash finger (active-strokes s))))
     (when st
+      (handle-move s finger x y ts)
       (remhash finger (active-strokes s))
       (setf (stroke-end st) ts
             (stroke-points st) (nreverse (stroke-points st)))
       (push st (history s))
+      (push st (pending-strokes s))
+      (when (and (history-limit s) (> (length (history s)) (history-limit s)))
+        (setf (history s) (subseq (history s) 0 (history-limit s))))
       (when (zerop (hash-table-count (active-strokes s)))
         (schedule-emit s ts)))))
 
-(defun df* (x) (coerce x 'double-float))   ; touchtoy points are double-float
 
 ;;; ============================================================
 ;;; Overlap grouping (for multi-finger resolution)
@@ -127,11 +131,13 @@
 (defun zone-of (s x y)
   (compute-zone x y (session-width s) (session-height s)))
 
-(defmethod emit-now ((s input-session))
-  (let ((group (take-overlapping-group (history s))))
+(defun resolve-stroke-group (s group)
+  (let ()
     (when group
       (let* ((mods   (remove-if-not (lambda (st) (group-modifier-p st group)) group))
-             (moving (set-difference group mods))
+             (moving (sort (remove-if (lambda (st) (or (member st mods)
+                                                        (stroke-consumed st)))
+                                      (copy-list group)) #'< :key #'stroke-start))
              (tokens '()))
         ;; modulator fingers -> :modifier tokens, each carrying its zone
         (dolist (m mods)
@@ -148,18 +154,28 @@
           (t
            (let ((mt (classify-multitouch moving)))
              (setf tokens (append tokens (if mt mt (mapcan #'classify moving)))))))
-        ;; zones on position-bearing base tokens (dots)
+        ;; zones on all position-bearing tokens
         (when (zoned-p s)
           (dolist (tok tokens)
-            (when (typep tok 'dot)
-              (let ((p (first (gesture-points tok))))
-                (when p
+            (let ((pts (gesture-points tok)))
+              (when pts
+                (let ((p (first pts)))
                   (setf (gesture-zone tok) (zone-of s (point-x p) (point-y p))))))))
-        (setf tokens (nreverse tokens)
-              (last-gesture s) tokens)
+        (setf (last-gesture s) tokens)
         (let ((mod-state (list :finger-count (length mods)
                                :modifiers (remove-if-not
                                             (lambda (tok) (eq (gesture-kind tok) :modifier))
                                             tokens))))
           (setf (last-modulator-state s) mod-state)
           (funcall (on-resolve s) tokens mod-state))))))
+
+
+(defmethod emit-now ((s input-session))
+  ;; Grace periods may accumulate disjoint strokes. Drain every group once,
+  ;; oldest first, and clear storage before invoking application callbacks.
+  (let ((groups nil))
+    (loop while (pending-strokes s)
+          for group = (take-overlapping-group (pending-strokes s))
+          do (push group groups)
+             (setf (pending-strokes s) (set-difference (pending-strokes s) group)))
+    (dolist (group groups) (resolve-stroke-group s group))))

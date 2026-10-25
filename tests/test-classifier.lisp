@@ -10,7 +10,7 @@
 (in-package #:touchtoy-tests)
 
 (defun pt (x y &optional (tm 0))
-  (make-point :x (coerce x 'double-float) :y (coerce y 'double-float) :t tm))
+  (make-point :x (coerce x 'double-float) :y (coerce y 'double-float) :time tm))
 
 (defun arc (cx cy r a0 a1 n)
   "N points along a circular arc from angle A0 to A1 (radians)."
@@ -77,7 +77,7 @@
       (loop for p in pts
             collect (make-point :x (+ (point-x p) (random (* 2.0d0 *jitter*)) (- *jitter*))
                                 :y (+ (point-y p) (random (* 2.0d0 *jitter*)) (- *jitter*))
-                                :t (point-t p)))))
+                                :time (point-time p)))))
 
 ;; Single-instance jittered tests are SEEDED so they are reproducible across
 ;; processes; the *statistical* robustness to imperfect input is asserted
@@ -483,7 +483,7 @@
 
 (defun make-line-points (n &optional (step 5.0d0))
   "A horizontal stroke of N samples - classifies as a line (east)."
-  (loop for i from 0 below n collect (make-point :x (+ 100.0d0 (* i step)) :y 200.0d0 :t (* i 10000))))
+  (loop for i from 0 below n collect (make-point :x (+ 100.0d0 (* i step)) :y 200.0d0 :time (* i 10000))))
 
 (test capture-accumulation
   (let ((s (make-input-session)))
@@ -503,7 +503,7 @@
                                                (setf got (mapcar #'gesture-kind tokens)))
                                  :width 300 :height 300)))
       (handle-down s :mouse 100.0d0 200.0d0 0)
-      (dolist (p (cdr (make-line-points 40))) (handle-move s :mouse (point-x p) (point-y p) (point-t p)))
+      (dolist (p (cdr (make-line-points 40))) (handle-move s :mouse (point-x p) (point-y p) (point-time p)))
       (handle-up s :mouse (+ 100.0d0 (* 39 5.0d0)) 200.0d0 (* 39 10000))
       (is (equal '(:line) got))
       (is-false mods))))   ; no held modulator -> mod-state finger-count 0 (checked next)
@@ -523,7 +523,7 @@
       ;; right hand draws a line east, overlapping in time
       (handle-down s :right 100.0d0 200.0d0 (+ t0 1000))
       (dolist (p (cdr (make-line-points 40)))
-        (handle-move s :right (point-x p) (point-y p) (+ (point-t p) 1000)))
+        (handle-move s :right (point-x p) (point-y p) (+ (point-time p) 1000)))
       (handle-up s :right (+ 100.0d0 (* 39 5.0d0)) 200.0d0 (+ (* 39 10000) 1000))
       ;; left hand still held; lift it last so the group resolves
       (handle-up s :left 50.0d0 50.0d0 (+ (* 39 10000) 2000))

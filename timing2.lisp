@@ -8,9 +8,9 @@
   (let* ((pts (loop for (x y tm) in data
                     collect (make-point :x (coerce x 'double-float)
                                         :y (coerce y 'double-float)
-                                        :t (or tm 0))))
-         (t0 (point-t (first pts)))
-         (t1 (point-t (car (last pts)))))
+                                        :time (or tm 0))))
+         (t0 (point-time (first pts)))
+         (t1 (point-time (car (last pts)))))
     (make-stroke :points pts :finger finger :start t0 :end t1)))
 
 (let ((strokes (%read-strokes "meow.txt")))
@@ -23,7 +23,7 @@
            (vertices (find-vertices pts-sharp))
            ;; timing on resampled points
            (dts (loop for (a b) on res while b
-                      collect (- (point-t b) (point-t a))))
+                      collect (- (point-time b) (point-time a))))
            (sorted (sort (copy-list dts) #'<))
            (median (nth (floor (length dts) 2) sorted)))
       (format t "~&Stroke ~d: ~d raw pts, rn=~d, vertices=~a~%" n (length raw) rn vertices)

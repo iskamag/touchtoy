@@ -2,7 +2,7 @@
 
 ;;; Data types
 
-(defstruct point (x 0d0 :type double-float) (y 0d0 :type double-float) (t 0))
+(defstruct point (x 0d0 :type double-float) (y 0d0 :type double-float) (time 0))
 
 (defstruct stroke
   (points nil :type list) (finger 0) (start 0 :type real) (end 0 :type real)
@@ -220,7 +220,7 @@
     (flet ((interp (p q tv)
              (make-point :x (+ (point-x p) (* tv (- (point-x q) (point-x p))))
                          :y (+ (point-y p) (* tv (- (point-y q) (point-y p))))
-                         :t (+ (point-t p) (* tv (- (point-t q) (point-t p)))))))
+                         :time (+ (point-time p) (* tv (- (point-time q) (point-time p)))))))
       (loop while rest do
         (let* ((b (first rest)) (d (distance a b)))
           (if (>= (+ acc d) interval)
@@ -245,7 +245,7 @@
                                      (make-point
                                       :x (+ (* alpha (point-x b)) (* side (+ (point-x a) (point-x c))))
                                       :y (+ (* alpha (point-y b)) (* side (+ (point-y a) (point-y c))))
-                                      :t (point-t b))))
+                                      :time (point-time b))))
                      (last points))))))
 
 (defun point-at-arclen (points target)
@@ -553,10 +553,10 @@
    :GLIDE (dt consistently near median — continuous sweep).
    Returns NIL when pts have no real timestamps (synthetic data)."
   (let* ((n (length pts))
-         (has-ts (loop for p in pts thereis (> (point-t p) 0))))
+         (has-ts (loop for p in pts thereis (> (point-time p) 0))))
     (unless has-ts (return-from analyze-momentum nil))
     (let* ((dts (loop for (a b) on pts while b
-                      collect (- (point-t b) (point-t a))))
+                      collect (- (point-time b) (point-time a))))
            (sorted (sort (copy-list dts) #'<))
            (dt-median (if sorted (nth (floor (length dts) 2) sorted) 0))
            (events nil))
@@ -668,7 +668,7 @@
    scratch/half-scratch rewrite rules.  Backward elimination removes
    spurious vertices by trying each for removal."
   (let* ((has-stop (loop for e in momentum-events thereis (eq (cdr e) :stop)))
-         (dts (loop for (a b) on pts while b collect (- (point-t b) (point-t a))))
+         (dts (loop for (a b) on pts while b collect (- (point-time b) (point-time a))))
          (has-ts (some #'plusp dts))
          (dt-median (if has-ts
                         (nth (floor (length dts) 2) (sort (copy-list dts) #'<)) 0))

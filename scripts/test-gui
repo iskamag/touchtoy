@@ -1,0 +1,8 @@
+#!/usr/bin/env bash
+set -euo pipefail
+cd -- "$(dirname -- "$0")/.."
+# Keep software GL verification on one CPU and off the user's compositor.
+cpu=$(python3 -c 'import os; print(min(os.sched_getaffinity(0)))')
+exec timeout -k 2s 30s xvfb-run -a -s '-screen 0 1024x768x24' \
+  env -u WAYLAND_DISPLAY -u XDG_SESSION_TYPE LIBGL_ALWAYS_SOFTWARE=1 LP_NUM_THREADS=1 \
+  taskset -c "$cpu" nice -n 10 sbcl --dynamic-space-size 4096 --script tests/smoke-gui.lisp
