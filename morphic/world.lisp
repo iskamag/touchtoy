@@ -245,6 +245,10 @@
 
 (defparameter *focus-deadzone* 24.0d0
   "Screen pixels of finger travel below which a focus flick is a dot (keep).")
+;; Deliberately wider than DriftWM's find_nearest (±45°): that reference
+;; scores candidates by dist²/dot inside its cone, while this picks the
+;; smallest angle inside a wider cone — a flick, not a pointer push.
+;; https://github.com/malbiruk/driftwm/blob/7ce05ed/src/canvas.rs
 (defparameter *focus-cone* 1.05d0
   "Half-angle (radians, ~60°) of the cone a candidate must fall within.")
 (defparameter *focus-walk-interval* 0.4d0
@@ -314,7 +318,11 @@
         (multiple-value-list (focus-anchor-screen world))
         (world-focus-committed world) (world-selected world)
         *focus-press* nil *focus-gesture-point* nil
-        *focus-preview* (world-selected world) *focus-walk-dir* nil)
+        *focus-preview* (world-selected world) *focus-walk-dir* nil
+        ;; Restart the walk cadence: the clock accumulates across the whole
+        ;; session, so without this a stale value can make the first walk step
+        ;; fire on the first tick instead of a full interval after entry.
+        *focus-walk-elapsed* 0.0d0)
   (dolist (window (focus-windows world))
     (unless (eq window (world-selected world))
       (show-ghost-halo-for window)))

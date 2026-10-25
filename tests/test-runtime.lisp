@@ -179,7 +179,7 @@
       (destructuring-bind (id x y kind) c
         (declare (ignore kind))
         (setf (gethash id (active-strokes s))
-              (make-stroke :points (list (make-point :x (df x) :y (df y) :t 0))
+              (make-stroke :points (list (make-point :x (df x) :y (df y) :time 0))
                            :finger id :start 0 :end 0))))
     s))
 
@@ -268,7 +268,7 @@
          (points (loop for (x y) in '((200 200) (250 200) (300 200)
                                      (350 200) (350 250) (350 300) (350 350))
                        for time from 0 by 20000
-                       collect (make-point :x (df x) :y (df y) :t time)))
+                       collect (make-point :x (df x) :y (df y) :time time)))
          (stroke (make-stroke :points points :finger :a :start 0 :end 120000))
          (expected (mapcar #'gesture-direction (classify stroke))))
     (is (< 1 (length expected)))

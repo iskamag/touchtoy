@@ -12,7 +12,8 @@
       (unless morphic-only
         (load (merge-pathnames "tests/test-classifier.lisp" root))
         (load (merge-pathnames "tests/test-runtime.lisp" root))
-        (setf suites (list :touchtoy-tests :touchtoy-runtime-tests)))
+        (load (merge-pathnames "tests/test-calibration.lisp" root))
+        (setf suites (list :touchtoy-tests :touchtoy-runtime-tests :touchtoy-calibration)))
       (unless core-only
         (load (merge-pathnames "morphic/tests/test-morphic.lisp" root))
         (setf suites (append suites (list :touchtoy-morphic-tests))))

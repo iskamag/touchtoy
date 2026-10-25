@@ -3,9 +3,8 @@
 ;;; ============================================================
 ;;; Shared math helpers.
 ;;;
-;;; These were duplicated across the base layer (input.lisp `df*`)
-;;; and the morphic app layer (world.lisp `df`, `centroid-of`). They
-;;; live here so every consumer shares one definition.
+;;; A single definition lives here; the base layer (input.lisp) and the
+;;; morphic layer both use these rather than defining their own copies.
 ;;; ============================================================
 
 (declaim (inline df))
@@ -20,6 +19,6 @@
         (values (/ (loop for p in pairs sum (coerce (first p) 'double-float)) n)
                 (/ (loop for p in pairs sum (coerce (second p) 'double-float)) n)))))
 
-;; Backward-compatible alias for the old input.lisp name.
+;; Alias kept for callers that predate the rename to DF.
 (declaim (inline df*))
 (defun df* (x) (df x))

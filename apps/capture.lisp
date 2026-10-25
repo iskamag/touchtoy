@@ -18,14 +18,14 @@
 
 (defun %stroke->data (stroke)
   (loop for p in (stroke-points stroke)
-        collect (list (point-x p) (point-y p) (point-t p))))
+        collect (list (point-x p) (point-y p) (point-time p))))
 
 (defun %data->stroke (data &optional (finger 0))
   (make-stroke
    :points (loop for (x y tm) in data
                  collect (make-point :x (coerce x 'double-float)
                                      :y (coerce y 'double-float)
-                                     :t (or tm 0)))
+                                     :time (or tm 0)))
    :finger finger :start 0 :end 1000000))
 
 (defun %append-stroke (path stroke)

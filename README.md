@@ -108,11 +108,18 @@ callback delivers completed groups once, preserving classifier order. Completed
 history remains available to recording tools.
 
 ```sh
-scripts/test             # classifier, runtime and headless Morphic checks
-scripts/test --core
-scripts/test --morphic
+scripts/test             # classifier, calibration, runtime, headless Morphic
+scripts/test --core      # classifier, calibration, runtime (no Morphic/Trial)
+scripts/test --morphic   # headless Morphic checks only
 scripts/test-gui         # isolated Xvfb, one CPU, 10 FPS, 30-second deadline
 ```
+
+The classifier suite includes the calibration check: it replays the captures in
+`meow.txt` through the same session pipeline the world uses and compares the
+result to the ground-truth labels in `reality-log.txt`. Four captures the
+classifier does not decode yet are recorded as skips (their ground truth and
+current label both appear in the skip reason) rather than as passes; they turn
+into real passes as soon as the classifier catches up.
 
 The GUI check exercises source gestures, proportional text, adding a composed morph during
 rendering, inspecting its bounds, and replacing a method on an existing object.

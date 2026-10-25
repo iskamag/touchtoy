@@ -6,6 +6,11 @@
   :author "Iska Mag"
   :license "MIT"
   :depends-on (#:touchtoy
+               ;; morphic/package.lisp imports C2MOP symbols for the
+               ;; inspector's runtime slot introspection. Trial also depends
+               ;; on closer-mop, but relying on that transitively would break
+               ;; if Trial stopped pulling it in, so declare it explicitly.
+               #:closer-mop
                #:trial
                #:trial-glfw)
   :serial t

@@ -3,11 +3,11 @@
   (:use #:cl)
   (:export
    ;; Data types
-   #:point #:make-point #:point-x #:point-y #:point-t
+   #:point #:make-point #:point-x #:point-y #:point-time
    #:stroke #:make-stroke #:stroke-points #:stroke-finger
    #:stroke-start #:stroke-end #:stroke-duration #:stroke-consumed
    ;; Gesture classes
-    #:gesture #:gesture-stroke
+    #:gesture
     #:dot #:line #:line-direction
     #:corner #:corner-direction #:corner-orientation
     #:circle #:circle-orientation
@@ -39,13 +39,13 @@
     #:feed-gesture #:feed-gestures #:flush-buffer
     ;; Rule-engine contexts (CLOS)
     #:context #:context-p #:context-name #:context-rules #:context-parent
-    #:find-context #:ensure-context #:defcontext #:valid-context-p
-    #:resolve-context #:context-lineage #:+morphic-context+
+    #:find-context #:ensure-context #:defcontext
+    #:resolve-context #:context-lineage
     ;; Modal FSM + zones + device models
     #:live-summary #:n-modifier #:n-canvas #:modifiers #:modifier-zones
     #:canvas-fingers #:summary-owner #:*current-summary* #:mode #:mode-name #:mode-active-p #:mode-enter
     #:mode-exit #:mode-live #:add-mode #:update-modes #:run-mode-live
-    #:*modes* #:*current-mode* #:current-mode #:current-mode-name #:clear-modes #:defmode
+    #:*modes* #:*current-mode* #:current-mode-name #:clear-modes #:defmode
     #:zone-layout #:edge-width-ratio #:band-rows #:corner-cols #:layout-mirror
     #:system-corner #:object-corner #:edge-side #:classify-zone
     #:laptop-layout #:desktop-layout

@@ -57,13 +57,13 @@
 (defmethod handle-down ((s input-session) finger x y ts)
   (when (group-timer s) (setf (group-timer s) nil))
   (setf (gethash finger (active-strokes s))
-        (make-stroke :points (list (make-point :x (df x) :y (df y) :t ts))
+        (make-stroke :points (list (make-point :x (df x) :y (df y) :time ts))
                      :finger finger :start ts :end ts)))
 
 (defmethod handle-move ((s input-session) finger x y ts)
   (let ((st (gethash finger (active-strokes s))))
     (when st
-      (push (make-point :x (df x) :y (df y) :t ts) (stroke-points st))
+      (push (make-point :x (df x) :y (df y) :time ts) (stroke-points st))
       (setf (stroke-end st) ts))))
 
 (defmethod handle-up ((s input-session) finger x y ts)
@@ -80,7 +80,6 @@
       (when (zerop (hash-table-count (active-strokes s)))
         (schedule-emit s ts)))))
 
-(defun df* (x) (coerce x 'double-float))   ; touchtoy points are double-float
 
 ;;; ============================================================
 ;;; Overlap grouping (for multi-finger resolution)

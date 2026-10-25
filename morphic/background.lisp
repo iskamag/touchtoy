@@ -39,6 +39,7 @@
    uniform float tt = 0.0;
    uniform vec2  cam = vec2(0.0, 0.0);
    uniform float zm = 1.0;
+   uniform vec2  res = vec2(960.0, 600.0);
    out vec4 color;
 
    // --- hash / value noise (cheap, no deps) ---
@@ -71,8 +72,7 @@
    }
 
    void main(){
-     // gl_FragCoord is window pixels; normalize to UV with aspect.
-     vec2 res = vec2(960.0, 600.0); // updated per-frame ideally; cut-2 fixed
+     // gl_FragCoord is window pixels; normalize to UV with the real window size.
      vec2 uv  = gl_FragCoord.xy / res;
 
      // vertical gradient: deep water -> stream bed (screen-fixed)
@@ -122,4 +122,7 @@
             (vec (float (camera-x w) 0f0)
                  (float (camera-y w) 0f0))
             (uniform program "zm")
-            (float (camera-zoom w) 0f0)))))
+            (float (camera-zoom w) 0f0)
+            (uniform program "res")
+            (vec (float (rect-w (bounds w)) 0f0)
+                 (float (rect-h (bounds w)) 0f0))))))

@@ -127,9 +127,11 @@
 ;;; ============================================================
 
 (defun %rules-for (context)
-  "All rules visible in CONTEXT: its own plus every ancestor's, merged and
-   priority-sorted. Ancestor rules are appended (lower priority) so a child
-   context can shadow its parent."
+  "All rules visible in CONTEXT: its own first, then each ancestor's.
+   Priority is the rule's own PRIORITY slot, not its context: ancestors are
+   not demoted. A child context only wins against a parent when both rules
+   tie on priority and pattern length, because the stable sort keeps the
+   child's rule (merged first) ahead of the parent's."
   (let ((seen (make-hash-table :test 'eq))
         (merged nil))
     (dolist (ctx (context-lineage (resolve-context context)))

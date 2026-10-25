@@ -15,8 +15,6 @@
 ;;; shapes.lisp) where matrices go to shaders.
 ;;; ============================================================
 
-(defun df (x) (coerce x 'double-float))
-
 (defun clamp (value low high)
   "Constrain VALUE to [LOW,HIGH]. Note this is (value low high), NOT Trial's
    (low mid high); morphic shadowed CLAMP for exactly this reason."
@@ -38,7 +36,7 @@
 (defun make-rect (x y w h)
   "Construct a rect, coercing coordinates to double-float (so integer
   literals like (make-rect 0 0 100 50) work)."
-  (%make-rect (df x) (df y) (df w) (df h)))
+  (%make-rect (tt:df x) (tt:df y) (tt:df w) (tt:df h)))
 
 (defun rect-right (r) (+ (rect-x r) (rect-w r)))
 (defun rect-bottom (r) (+ (rect-y r) (rect-h r)))
@@ -86,7 +84,7 @@
 (defun make-transform (&key (translate (vec 0 0)) (rotate 0.0) (scale (vec 1 1)))
   "Construct a transform. TRANSLATE and SCALE are vec2; ROTATE is radians."
   (%make-affine :tx (vx translate) :ty (vy translate)
-                   :rotate (df rotate)
+                   :rotate (tt:df rotate)
                    :sx (vx scale) :sy (vy scale)))
 
 (defun transform-translate (tr) (vec (affine-tx tr) (affine-ty tr)))
