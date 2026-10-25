@@ -1,0 +1,51 @@
+Just watched Liber Indigo.
+
+Today I thoughts alot about HCIs. After playing Combo Crew. I loved the elegance of the control scheme many early mobile games.
+
+Multi-touch gestures are great.
+
+So what I had in mind is some sort of interaction language that heavily utilizes these gestures. A trackpad/mobile interface to finally evolve from the late 2000s. Because so far we have barely progressed, aside from making nicer mobile multitasking.
+
+These are the basics:
+- Dot
+- Line, 4 cardinals
+- Quarter-circle, 4 diagonals (aka corner)
+- Circle
+- Scratch (do the gesture, then repeat backwards)
+- (+ 1 more)*
+- 2 multitouch operators:
+  - Expand (x points, spreading)
+  - Shrink (x points, converging)
+
+These can also be done with multiple fingers, and can get context by using a second hand as a modifier key
+
+And it is a kind of a language because my idea is to sequence the gestures, like emacs keybinds.
+
+I was previously inspired by Desktop Neo, and Morphic. I wanted to implement Morphic in Common lisp, but with more modern bells and whistles, suited for current hardware.
+
+Years ago, I thought, what if we used drawing, on paper, to program? You could structure your programs more naturally, and let an AI help transform it into code, There is an ELS talk about a similar thing, where gestures were mapped into Scheme code.
+
+The main motivation is that the UI landscape in Common Lisp is not good. CLIM is slow and ugly. And I want a Mezzano GPU compositor (named Cuddles) anyway.
+
+The name of the system would be after a jester. Gester? Jesture?
+
+
+* I of course told about it in a group chat. A guy's e-reader actually has a very gesture-heavy interface. The program is Cadmus, a fork of Plato. He also pointed me to Palm Graffiti. (which adds unnecessary complexity, imo)
+
+So Plato had another gesture that I didn't. An "arrow", like a V. However it is very much just 2 lines, that's not-quite a scratch.
+
+So the gesture would be a half-scratch.
+
+However, the half-scratches of circles and quarter-circles get weird.
+A half-scratch of qc is the Aries symbol. (♈︎)
+The naive half-scratch of a circle, another one is layering a v.
+I propose we can use the German Pluto symbol (⯖) as the halfscratch of the circle.
+
+
+The actions of the gestures are, of course, context, position, and direction-dependent. A modifier hold can be done at different parts of the screen to mean different things. The bottom-left corner will be reserved for global commands.
+
+I also think that the "modifier touch"
+
+The meaning of the gesture sequennce does not have to be defined hierachally. For example, If I tap on object x, then y, and scratch, the objects would swap their positions. As such it is more helpful to call this a language, than a mapping, as it allows for grammar and syntax.
+
+We can also make implicit definitions with these. An AI (which does not need to use ML) can take the explicit definitions of the gestures and extrapolate the rest of the language to feel expressive and natural. Of course, this process can be steered and overwritten.
